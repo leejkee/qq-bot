@@ -11,7 +11,9 @@ type AnswerResult =
   | {ok: true; text: string}
   | {ok: false; reason: string; status?: number};
 
-export function createGroupConversation(complete: Complete, systemPrompt?: string) {
+export type GroupConversation = (question: string, snapshot?: GroupSnapshot) => Promise<AnswerResult>;
+
+export function createGroupConversation(complete: Complete, systemPrompt?: string): GroupConversation {
   return async (question: string): Promise<AnswerResult> => {
     try {
       const messages: ChatMessage[] = [{role: 'user', content: question}];
@@ -26,4 +28,4 @@ export function createGroupConversation(complete: Complete, systemPrompt?: strin
     }
   };
 }
-export type GroupConversation = ReturnType<typeof createGroupConversation>;
+import type {GroupSnapshot} from './group-messages.js';

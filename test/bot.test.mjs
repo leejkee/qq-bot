@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {readConfig} from '../src/config.ts';
 import {createGroupBot} from '../src/groups.ts';
+import {GroupReplyQueue} from '../src/group-reply-queue.ts';
 import {createCompletion} from '../src/llm.ts';
 import {createGroupConversation} from '../src/conversation.ts';
 
@@ -72,6 +73,7 @@ test('a configured prompt file becomes a system message before the current quest
 
 test('signed webhook, independent questions, slow responses, redelivery and send failures', async t => {
   const requests = [], sends = [], logs = [];
+  const snapshots = new Map();
   t.mock.method(console, 'info', line => logs.push(JSON.parse(line)));
   const slow = Promise.withResolvers();
   const complete = createCompletion(config.llm, async (_url, options) => {
@@ -83,7 +85,11 @@ test('signed webhook, independent questions, slow responses, redelivery and send
     if (question === 'error') return new Response(null, {status: 503});
     return Response.json({choices: [{message: {content: question === 'empty' ? '  ' : '<image> '+question}}]});
   });
-  const bot = createGroupBot({...config, consoleProbe: true}, createGroupConversation(complete));
+  const answer = createGroupConversation(complete);
+  const bot = createGroupBot({...config, consoleProbe: true}, (question, snapshot) => {
+    snapshots.set(question, snapshot);
+    return answer(question, snapshot);
+  });
   bot.self_id = 'self';
   bot.request.defaults.adapter = async req => {
     sends.push({url:req.url, data: JSON.parse(req.data)});
@@ -93,7 +99,11 @@ test('signed webhook, independent questions, slow responses, redelivery and send
         status: 403, headers: {'x-tps-trace-id': 'test-trace'}, config: req
       }});
     }
-    return {data: {id:'sent'}, status:200, statusText:'OK', headers:{}, config:req};
+    const {msg_id: id, msg_seq: sequence} = sends.at(-1).data;
+    let data = {id:`sent-${id}-${sequence}`};
+    if (id === 'queued') data = {};
+    if (id === 'softfail' && sequence === 2) data = {code: 304023};
+    return {data, status:200, statusText:'OK', headers:{}, config:req};
   };
   const server = bot.receiver.handler.server;
   const listen = server.listen;
@@ -140,8 +150,11 @@ test('signed webhook, independent questions, slow responses, redelivery and send
   ]);
   assert.deepEqual(ordinary.map(log => log.mention_is_you), [[], [false], [null]]);
   assert.equal(observations().length,5);
+  assert.equal(bot.groupMessages.snapshot('A').find(message => message.id === 'blank').content, '[图片]');
+  await post({...at('same','slow'),t:'GROUP_MESSAGE_CREATE'});
   const first = {...at('same','<@group-scoped> slow',{
-    mentions:[{id:'group-scoped',is_you:true}], message_reference:{content:'history'},attachments:[{filename:'ignore'}]
+    mentions:[{id:'group-scoped',is_you:true}], message_reference:{content:'history',message_id:'normal'},
+    message_scene:{ext:['msg_idx=100', 'ref_msg_idx=90', 'auth_token=secret-test']}, attachments:[{filename:'ignore'}]
   }),t:'GROUP_MESSAGE_CREATE'};
   assert.equal((await post(first)).status,200);
   await post(first);
@@ -160,20 +173,41 @@ test('signed webhook, independent questions, slow responses, redelivery and send
   assert.equal(events[0].mentions_self_by_id, false);
   assert.ok(events[0].has_reference && events[0].has_attachments);
   assert.doesNotMatch(JSON.stringify(observations()), /机器人昵称|<@!|history|member_openid|slow/);
+  await post(at('queued','queued'));
+  await post({...at('later','later'),t:'GROUP_MESSAGE_CREATE'});
+  assert.deepEqual(requests.map(request => request.messages[0].content), ['slow', 'second']);
+  assert.equal(sends.length,3);
+  const firstSnapshot = snapshots.get('slow');
+  assert.ok(Object.isFrozen(firstSnapshot) && firstSnapshot.every(Object.isFrozen));
+  assert.equal(firstSnapshot.filter(message => message.id === 'same').length, 1);
+  const trigger = firstSnapshot.find(message => message.id === 'same');
+  assert.equal(trigger.mentionsBot, true);
+  assert.equal(trigger.replyTo, 'normal');
+  assert.equal(trigger.messageIndex, '100');
+  assert.equal(trigger.replyToIndex, '90');
+  assert.ok(firstSnapshot.some(message => message.id === 'normal'));
+  assert.ok(!firstSnapshot.some(message => message.id === 'queued'));
+  assert.doesNotMatch(JSON.stringify(firstSnapshot), /secret-test|history/);
+  assert.deepEqual(snapshots.get('second').map(message => message.groupId), ['B']);
   slow.resolve();
-  await nextTurn();
+  await Promise.all(bot.pendingReplies);
+  const queuedSnapshot = snapshots.get('queued');
+  assert.ok(queuedSnapshot.some(message => message.id === 'queued'));
+  assert.ok(!queuedSnapshot.some(message => message.id === 'later' || message.isBot));
   const feedback = sends.filter(s => s.data.msg_seq === 1);
   assert.deepEqual(feedback.map(s => s.data.content), [
+    '正在烧脑中，请稍后...',
     '正在烧脑中，请稍后...',
     '正在烧脑中，请稍后...'
   ]);
   assert.deepEqual(sends.filter(s => s.data.msg_seq === 2).map(s=>[s.url,s.data.msg_id,s.data.content]),[
-    ['/v2/groups/B/messages','same','<image> second'],['/v2/groups/A/messages','same','<image> slow']]);
-  for(const q of ['timeout','empty','error','sendfail','next']) {
+    ['/v2/groups/B/messages','same','<image> second'],['/v2/groups/A/messages','same','<image> slow'],
+    ['/v2/groups/A/messages','queued','<image> queued']]);
+  for(const q of ['timeout','empty','error','sendfail','softfail','next']) {
     await post(at(q,q)); await post(at(q,q));
   }
-  await nextTurn();
-  assert.equal(sends.length,14);
+  await Promise.all(bot.pendingReplies);
+  assert.equal(sends.length,18);
   assert.ok(sends.every(s => s.data.msg_type === 0));
   const {timestamp, ...apiError} = logs.find(log => log.stage === 'qq_reply_api_error');
   assert.ok(Number.isFinite(Date.parse(timestamp)));
@@ -189,9 +223,41 @@ test('signed webhook, independent questions, slow responses, redelivery and send
   assert.equal(tracked.find(log => log.stage === 'qq_reply_receipt_probe').has_message_id, true);
   assert.deepEqual(tracked.filter(log => log.stage === 'qq_reply_sending').map(log => log.msg_seq), [1, 2]);
   assert.ok(tracked.filter(log => log.stage === 'qq_reply_sending').every(log => !log.has_mention_markup));
-  assert.ok(sends.filter(s => s.data.msg_seq === 2).slice(2,5).every(s=>s.data.content==='暂时无法回答，请稍后重新 @ 我。'));
-  const questions=['slow','second','timeout','empty','error','sendfail','next'];
+  assert.ok(sends.filter(s => s.data.msg_seq === 2).slice(3,6).every(s=>s.data.content==='暂时无法回答，请稍后重新 @ 我。'));
+  assert.deepEqual(snapshots.get('next').filter(message => message.isBot).map(message => message.replyTo), ['same','queued']);
+  assert.ok(logs.some(log => log.stage === 'qq_reply_failed' && log.qq_code === 304023));
+  assert.equal(snapshots.get('next').find(message => message.replyTo === 'same').id, 'sent-same-2');
+  assert.match(snapshots.get('next').find(message => message.replyTo === 'queued').id, /^local:/);
+  const questions=['slow','second','queued','timeout','empty','error','sendfail','softfail','next'];
   assert.deepEqual(requests,questions.map(content=>({model:env.LLM_MODEL,stream:false,messages:[{role:'user',content}]})));
+});
+
+test('reply queue limits active groups, per-group jobs and total outstanding jobs', async () => {
+  const queue = new GroupReplyQueue();
+  const firstGroup = Promise.withResolvers();
+  const otherGroups = Promise.withResolvers();
+  const started = [];
+  const jobs = ['A','B','C','D','E'].map(groupId => queue.enqueue(groupId, async () => {
+    started.push(groupId);
+    await (groupId === 'A' ? firstGroup.promise : otherGroups.promise);
+  }));
+  for (let index = 0; index < 3; index++) {
+    jobs.push(queue.enqueue('A', async () => { started.push('A' + index); }));
+  }
+  assert.equal(queue.enqueue('A', async () => {}), undefined);
+  for (let index = 0; index < 24; index++) {
+    jobs.push(queue.enqueue('later-' + index, async () => {}));
+  }
+  assert.ok(jobs.every(Boolean));
+  assert.equal(queue.enqueue('overflow', async () => {}), undefined);
+  await nextTurn();
+  assert.deepEqual(started, ['A','B','C','D']);
+  firstGroup.resolve();
+  await nextTurn();
+  assert.deepEqual(started, ['A','B','C','D','E']);
+  otherGroups.resolve();
+  await Promise.all(jobs);
+  assert.deepEqual(started.slice(-3), ['A0','A1','A2']);
 });
 
 test('DeepSeek deep search is opt-in and the provider runs it in a single request', async t => {

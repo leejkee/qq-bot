@@ -1,6 +1,8 @@
 import { Bot, ReceiverMode, type DataPacket, type GroupMessageEvent } from 'qq-official-bot';
 import type { Config } from './config.js';
 import type { GroupConversation } from './conversation.js';
+import { GroupMessageStore, type GroupSnapshot } from './group-messages.js';
+import { GroupReplyQueue } from './group-reply-queue.js';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 
 function readIsYou(mention: unknown): boolean | null {
@@ -10,12 +12,24 @@ function readIsYou(mention: unknown): boolean | null {
   return null;
 }
 
+function readAttachmentPlaceholder(attachment: unknown) {
+  if (attachment && typeof attachment === 'object' && 'content_type' in attachment &&
+      typeof attachment.content_type === 'string') {
+    const kind = attachment.content_type.split('/')[0];
+    if (kind === 'image') return '[图片]';
+    if (kind === 'video') return '[视频]';
+    if (kind === 'audio') return '[语音]';
+  }
+  return '[附件]';
+}
+
 export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
   private probeKey?: Buffer;
   enableEventProbe() {
     this.probeKey = randomBytes(32);
   }
   readonly pendingReplies = new Set<Promise<void>>();
+  readonly groupMessages = new GroupMessageStore();
   override dispatchEvent(type: string, packet: DataPacket) {
     // SDK 1.2.3 maps both GROUP_MESSAGE_CREATE and GROUP_AT_MESSAGE_CREATE to message.group.
     const data = packet.d;
@@ -38,15 +52,35 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
         has_elements: Array.isArray(data.msg_elements), has_attachments: Boolean(data.attachments?.length)
       }));
     }
-    if (type === 'GROUP_MESSAGE_CREATE' && !mentions.some(mention => readIsYou(mention) === true)) return;
-    if (typeof data.content !== 'string') return;
+    const mentionsBot = type === 'GROUP_AT_MESSAGE_CREATE' || mentions.some(mention => readIsYou(mention) === true);
     const author = data.author;
     if (!author || author.bot || [author.id, author.member_openid].some(id => id && (id === this.self_id || id === this.config.appid))) return;
     const group = data.group_openid || data.group_id;
     if (typeof group !== 'string' || !group || typeof data.id !== 'string' || !data.id) return;
-    // Only the current message's content enters the text parser. Reference/attachment structs stay out.
-    const content = data.content.replace(/<@!?[^<>\s]+>/g, '').trim();
-    if (!content) return;
+    const senderId = author.member_openid || author.id;
+    if (typeof senderId !== 'string' || !senderId) return;
+    const content = typeof data.content === 'string' ? data.content.replace(/<@!?[^<>\s]+>/g, '').trim() : '';
+    const attachments: unknown[] = Array.isArray(data.attachments) ? data.attachments : [];
+    const historyContent = content || attachments.map(readAttachmentPlaceholder).join(' ');
+    if (!historyContent) return;
+
+    const sceneExtensions: unknown[] = Array.isArray(data.message_scene?.ext) ? data.message_scene.ext : [];
+    const messageIndex = sceneExtensions.find((entry): entry is string =>
+      typeof entry === 'string' && entry.startsWith('msg_idx='));
+    const replyToIndex = sceneExtensions.find((entry): entry is string =>
+      typeof entry === 'string' && entry.startsWith('ref_msg_idx='));
+    const replyTo = data.message_reference?.message_id;
+    const timestamp = typeof data.timestamp === 'string' ? Date.parse(data.timestamp) : NaN;
+    this.groupMessages.record({
+      id: data.id, groupId: group, senderId,
+      timestamp: Number.isFinite(timestamp) ? timestamp : Date.now(),
+      content: historyContent, messageIndex: messageIndex?.slice('msg_idx='.length) || undefined,
+      replyTo: typeof replyTo === 'string' && replyTo ? replyTo : undefined,
+      replyToIndex: replyToIndex?.slice('ref_msg_idx='.length) || undefined,
+      mentionsBot, isBot: false
+    });
+    if (!mentionsBot || !content) return;
+    // Keep the existing text parser for the current question.
     super.dispatchEvent(type, {...packet, d: {id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: []}});
   }
 }
@@ -106,15 +140,8 @@ export function createGroupBot(config: Pick<Config, 'appid' | 'secret' | 'sandbo
     }];
     return request;
   });
-  const seen = new Set<string>();
-  async function handleMessage(event: GroupMessageEvent) {
-    const segments = Array.isArray(event.message) ? event.message : [event.message];
-    const question = segments.map(s => typeof s === 'object' && s.type === 'text' ? s.data.text : '').join('').trim();
-    if (!question) return;
-    const key = JSON.stringify([event.group_id, event.message_id]);
-    if (seen.has(key)) return;
-    seen.add(key);
-    setTimeout(() => seen.delete(key), 600_000).unref();
+  const queue = new GroupReplyQueue();
+  async function handleMessage(event: GroupMessageEvent, question: string, snapshot: GroupSnapshot) {
     const started = Date.now();
     const requestId = randomUUID();
     const logStage = (stage: string, since: number, details: Record<string, unknown> = {}) => {
@@ -124,14 +151,18 @@ export function createGroupBot(config: Pick<Config, 'appid' | 'secret' | 'sandbo
       }));
     };
     logStage('group_at_received', started, {question_bytes: Buffer.byteLength(question)});
-    const reply = (content: string, sequence: number) => {
+    const reply = async (content: string, sequence: number) => {
       const body = {content, msg_type: 0, msg_id: event.message_id, msg_seq: sequence};
       logStage('qq_reply_sending', started, {
         msg_type: body.msg_type, msg_seq: body.msg_seq, has_msg_id: Boolean(body.msg_id),
         content_bytes: Buffer.byteLength(content), has_newlines: /[\r\n]/.test(content),
         has_mention_markup: /<qqbot-at-|<@/i.test(content)
       });
-      return bot.request.post(`/v2/groups/${encodeURIComponent(event.group_id)}/messages`, body);
+      const response = await bot.request.post(`/v2/groups/${encodeURIComponent(event.group_id)}/messages`, body);
+      // The SDK resolves some error responses as a bare payload.
+      const code = response.data?.code ?? (response.status === undefined ? (response as {code?: unknown}).code : undefined);
+      if (typeof code === 'number' && code !== 0) throw new Error(`QQ reply failed with code(${code})`);
+      return response;
     };
     const ackStarted = Date.now();
     try {
@@ -142,7 +173,7 @@ export function createGroupBot(config: Pick<Config, 'appid' | 'secret' | 'sandbo
     }
     const modelStarted = Date.now();
     let text: string;
-    const result = await answer(question);
+    const result = await answer(question, snapshot);
     if (result.ok) {
       text = result.text;
       logStage('model_answered', modelStarted);
@@ -156,8 +187,16 @@ export function createGroupBot(config: Pick<Config, 'appid' | 'secret' | 'sandbo
     try {
       // Send the answer as plain text with its own passive reply sequence.
       const receipt = await reply(text, 2);
+      const id = typeof receipt.data?.id === 'string' && receipt.data.id ? receipt.data.id : undefined;
+      if (result.ok) {
+        bot.groupMessages.record({
+          id: id ?? 'local:' + randomUUID(), groupId: event.group_id,
+          senderId: bot.self_id || config.appid, timestamp: Date.now(), content: text,
+          replyTo: event.message_id, mentionsBot: false, isBot: true
+        });
+      }
       if (config.eventProbe || config.consoleProbe) logStage('qq_reply_receipt_probe', sending, {
-        has_message_id: typeof receipt.data?.id === 'string' && receipt.data.id.length > 0
+        has_message_id: Boolean(id)
       });
       logStage('qq_replied', sending);
     } catch (error) {
@@ -165,14 +204,23 @@ export function createGroupBot(config: Pick<Config, 'appid' | 'secret' | 'sandbo
       logStage('qq_reply_failed', sending, {qq_code: code ? Number(code[1]) : undefined});
     }
   }
-  bot.on('message.group', async (event: GroupMessageEvent) => {
-    const reply = handleMessage(event);
-    bot.pendingReplies.add(reply);
-    try {
-      await reply;
-    } finally {
-      bot.pendingReplies.delete(reply);
+  bot.on('message.group', (event: GroupMessageEvent) => {
+    const segments = Array.isArray(event.message) ? event.message : [event.message];
+    const question = segments.map(s => typeof s === 'object' && s.type === 'text' ? s.data.text : '').join('').trim();
+    if (!question || bot.groupMessages.hasTriggered(event.group_id, event.message_id)) return;
+    const snapshot = bot.groupMessages.snapshot(event.group_id);
+    const reply = queue.enqueue(event.group_id, () => handleMessage(event, question, snapshot));
+    if (!reply) {
+      console.info(JSON.stringify({timestamp: new Date().toISOString(), stage: 'qq_reply_queue_full'}));
+      return;
     }
+    bot.groupMessages.markTriggered(event.group_id, event.message_id);
+    bot.pendingReplies.add(reply);
+    void reply.catch(() => {
+      console.info(JSON.stringify({timestamp: new Date().toISOString(), stage: 'qq_reply_job_failed'}));
+    }).finally(() => {
+      bot.pendingReplies.delete(reply);
+    });
   });
   return bot;
 }
