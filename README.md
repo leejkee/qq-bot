@@ -43,6 +43,28 @@ pnpm build
 
 使用 DeepSeek 官方 Chat Completions 接口和 `deepseek-flash` 时，当前群 @ 消息包含 HTTP(S) 链接就会为这次请求启用 `deepseek_read_url` 并关闭思考。读链接独立于 `LLM_WEB_SEARCH`，是否打开链接由模型决定。
 
+## 群聊上下文
+
+每次群内 @ 使用触发时的群消息快照。历史按引用链、提问者近期发言及机器人对该用户的回答、其他近期消息的顺序选取，再按时间提交。昵称附带本次上下文内的编号。当前问题和本轮图片单独传入。
+
+在 `.env` 中设置以下正整数，重启进程生效。
+
+| 参数 | 默认值 | 作用 |
+| --- | --- | --- |
+| `CONTEXT_MAX_MESSAGES` | 30 | 候选历史条数，上限 2000 |
+| `CONTEXT_WINDOW_MINUTES` | 10 | 从触发时间回看的分钟数，上限 1440 |
+| `CONTEXT_HISTORY_TOKENS` | 1500 | 历史预算，上限 100000。按序列化记录的 UTF-8 字节数保守估算，长记录可截短 |
+| `GROUP_STORE_MAX_MESSAGES` | 200 | 每群缓存条数，上限 2000 |
+| `GROUP_STORE_TTL_MINUTES` | 60 | 从接收时算起的缓存有效分钟数，上限 1440 |
+
+## DeepSeek 图片输入
+
+告知群成员图片会发送给 DeepSeek 后，可在使用官方 Chat Completions 和 `LLM_MODEL=deepseek-flash` 的实例上设置 `LLM_IMAGE_INPUT=true`。默认关闭，纯文字问答保持原样。
+
+仅处理与有效正文出现在同一条 `@` 回调中的顶层图片附件。单独发送的图片只在群历史留下占位，不触发问答，也不按时间与后续提问拼接。引用图片暂不发送给模型。
+
+每轮最多 3 张、每张 4 MiB；仅从 QQ 的 `multimedia.nt.qq.com.cn/download` 读取，拒绝重定向和无法识别的格式。以 Base64 将图片与正文一并发给 DeepSeek，不转发 QQ 下载链接，不保存图片，不为带图请求启用内置联网工具。读取失败时请用户重发或转述，不静默切成无图回答。[DeepSeek Vision 文档](https://api-docs.deepseek.com/guides/vision/)
+
 ## 接入 QQ 开放平台
 
 1. 准备域名和有效 TLS 证书。将公网 HTTPS 入口反向代理到本机 3000 端口。SDK 1.2.3 的监听地址覆盖所有网卡，服务器防火墙或安全组需将 3000 端口限制在本机。一个机器人凭据运行一个实例。

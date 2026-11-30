@@ -11,10 +11,15 @@ import {createGroupBot} from '../src/groups.ts';
 import {GroupReplyQueue} from '../src/group-reply-queue.ts';
 import {createCompletion} from '../src/llm.ts';
 import {createGroupConversation} from '../src/conversation.ts';
+import {downloadQuestionImage} from '../src/qq-images.ts';
 
 const env = {BOT_APPID: 'qq-app', BOT_SECRET: 'fixture!', BOT_SANDBOX: 'true',
   LLM_CHAT_URL: 'https://example.invalid/chat', LLM_API_KEY: 'fixture', LLM_MODEL: 'test-model'};
 const config = readConfig(env);
+const visionEnv = {...env, LLM_IMAGE_INPUT: 'true', LLM_MODEL: 'deepseek-flash',
+  LLM_CHAT_URL: 'https://api.deepseek.com/chat/completions'};
+const imagePng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWnUAAAAASUVORK5CYII=';
+const qqImage = {content_type: 'image/png', url: 'multimedia.nt.qq.com.cn/download?fileid=fixture-image'};
 
 test('probe reads project .env while release relies on the service environment', t => {
   const directory = mkdtempSync(join(tmpdir(), 'qq-bot-probe-'));
@@ -46,6 +51,11 @@ test('config validation and restart with a changed model', () => {
   assert.throws(() => readConfig({...env,BOT_SANDBOX:'0'}), /BOT_SANDBOX/);
   assert.throws(() => readConfig({...env,LLM_CHAT_URL:'http://example.org'}), /LLM_CHAT_URL/);
   assert.equal(readConfig({...env,BOT_SANDBOX:'false',LLM_MODEL:'another'}).llm.model,'another');
+  assert.equal(config.llm.imageInput, false);
+  assert.throws(() => readConfig({...visionEnv, LLM_IMAGE_INPUT: 'yes'}), /LLM_IMAGE_INPUT/);
+  assert.throws(() => readConfig({...env, LLM_IMAGE_INPUT: 'true'}), /DeepSeek/);
+  assert.throws(() => readConfig({...visionEnv, LLM_MODEL: 'test-model'}), /deepseek-flash/);
+  assert.equal(readConfig(visionEnv).llm.imageInput, true);
 });
 
 test('a configured prompt file becomes a system message before the current question', async t => {
@@ -73,22 +83,29 @@ test('a configured prompt file becomes a system message before the current quest
 
 test('signed webhook, independent questions, slow responses, redelivery and send failures', async t => {
   const requests = [], sends = [], logs = [];
+  const downloads = [];
   const snapshots = new Map();
   t.mock.method(console, 'info', line => logs.push(JSON.parse(line)));
   const slow = Promise.withResolvers();
-  const complete = createCompletion(config.llm, async (_url, options) => {
+  const visionConfig = readConfig(visionEnv);
+  const complete = createCompletion(visionConfig.llm, async (_url, options) => {
     const body = JSON.parse(options.body);
     requests.push(body);
     const question = body.messages[0].content;
+    if (Array.isArray(question)) return Response.json({choices: [{message: {content: '图片回答'}}]});
     if (question === 'slow') await slow.promise;
     if (question === 'timeout') throw new DOMException('timeout', 'TimeoutError');
     if (question === 'error') return new Response(null, {status: 503});
     return Response.json({choices: [{message: {content: question === 'empty' ? '  ' : '<image> '+question}}]});
   });
-  const answer = createGroupConversation(complete);
-  const bot = createGroupBot({...config, consoleProbe: true}, (question, snapshot) => {
+  const answer = createGroupConversation(complete, undefined, url => downloadQuestionImage(url, async source => {
+    downloads.push(source.href);
+    if (source.searchParams.get('fileid') === 'expired') return new Response(null, {status: 403});
+    return new Response(Buffer.from(imagePng, 'base64'));
+  }));
+  const bot = createGroupBot({...visionConfig, consoleProbe: true, imageInput: visionConfig.llm.imageInput}, (question, snapshot, images) => {
     snapshots.set(question, snapshot);
-    return answer(question, snapshot);
+    return answer(question, snapshot, images);
   });
   bot.self_id = 'self';
   bot.request.defaults.adapter = async req => {
@@ -229,7 +246,51 @@ test('signed webhook, independent questions, slow responses, redelivery and send
   assert.equal(snapshots.get('next').find(message => message.replyTo === 'same').id, 'sent-same-2');
   assert.match(snapshots.get('next').find(message => message.replyTo === 'queued').id, /^local:/);
   const questions=['slow','second','queued','timeout','empty','error','sendfail','softfail','next'];
-  assert.deepEqual(requests,questions.map(content=>({model:env.LLM_MODEL,stream:false,messages:[{role:'user',content}]})));
+  assert.deepEqual(requests,questions.map(content=>({model:visionEnv.LLM_MODEL,stream:false,messages:[{role:'user',content}]})));
+
+  const prompt = '这是什么？https://example.invalid/page';
+  await post({...at('photo-only', '', {attachments: [qqImage]}), t: 'GROUP_MESSAGE_CREATE'});
+  await post(at('photo-emoji', '<@!self> 😂', {attachments: [qqImage]}));
+  assert.deepEqual(downloads, []);
+  assert.equal(sends.length, 18);
+  const mixed = {...at('photo-question', '<@!self> ' + prompt, {
+    mentions: [{is_you: true}], attachments: [qqImage], msg_elements: [{attachments: [qqImage]}]
+  }), t: 'GROUP_MESSAGE_CREATE'};
+  assert.equal((await post(mixed)).status, 200);
+  await post(mixed);
+  await Promise.all(bot.pendingReplies);
+  assert.deepEqual(downloads, ['https://' + qqImage.url]);
+  assert.deepEqual(requests.slice(questions.length), [{model: visionEnv.LLM_MODEL, stream: false, messages: [
+    {role: 'user', content: [{type: 'text', text: prompt}, {type: 'image_url', image_url: {url: 'data:image/png;base64,' + imagePng}}]}
+  ]}]);
+  assert.equal(snapshots.get(prompt).find(message => message.id === 'photo-question').content, prompt + ' [图片]');
+
+  await post(at('expired-photo', '识别图片', {attachments: [{...qqImage, url: qqImage.url.replace('fixture-image', 'expired')}]}));
+  await post(at('after-photo', '普通文字'));
+  await Promise.all(bot.pendingReplies);
+  assert.deepEqual(requests.slice(questions.length + 1).map(request => request.messages), [[{role: 'user', content: '普通文字'}]]);
+  assert.match(sends.find(send => send.data.msg_id === 'expired-photo' && send.data.msg_seq === 2).data.content, /无法读取/);
+  assert.doesNotMatch(JSON.stringify([...snapshots]), /fixture-image|data:image|multimedia\.nt\.qq\.com\.cn/);
+  assert.doesNotMatch(JSON.stringify(logs), /fixture-image|data:image|multimedia\.nt\.qq\.com\.cn/);
+});
+
+test('current-question image download only accepts bounded image bytes from the QQ media endpoint', async () => {
+  const request = async (url, options) => {
+    assert.equal(url.origin, 'https://multimedia.nt.qq.com.cn');
+    assert.equal(options.redirect, 'error');
+    assert.ok(options.signal instanceof AbortSignal);
+    return new Response(Buffer.from(imagePng, 'base64'));
+  };
+  assert.equal(await downloadQuestionImage(qqImage.url, request), 'data:image/png;base64,' + imagePng);
+  let untrustedRequests = 0;
+  for (const url of ['https://example.invalid/download', 'http://' + qqImage.url,
+    'https://multimedia.nt.qq.com.cn.example.invalid/download', 'https://multimedia.nt.qq.com.cn/other']) {
+    assert.equal(await downloadQuestionImage(url, async () => { untrustedRequests++; return new Response(); }), undefined);
+  }
+  assert.equal(untrustedRequests, 0);
+  assert.equal(await downloadQuestionImage(qqImage.url, async () => new Response('not an image')), undefined);
+  const tooLarge = 4 * 1024 * 1024 + 1;
+  assert.equal(await downloadQuestionImage(qqImage.url, async () => new Response(new Uint8Array(tooLarge))), undefined);
 });
 
 test('reply queue limits active groups, per-group jobs and total outstanding jobs', async () => {

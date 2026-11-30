@@ -2,6 +2,7 @@ export type GroupMessage = Readonly<{
   id: string;
   groupId: string;
   senderId: string;
+  displayName?: string;
   timestamp: number;
   content: string;
   messageIndex?: string;
@@ -13,8 +14,6 @@ export type GroupMessage = Readonly<{
 
 export type GroupSnapshot = readonly GroupMessage[];
 
-const messageLimit = 200;
-const messageTtl = 60 * 60_000;
 const triggerTtl = 10 * 60_000;
 
 type GroupHistory = {
@@ -23,6 +22,7 @@ type GroupHistory = {
 };
 
 export class GroupMessageStore {
+  constructor(private readonly messageLimit = 200, private readonly messageTtl = 60 * 60_000) {}
   private readonly groups = new Map<string, GroupHistory>();
   private cleanup?: NodeJS.Timeout;
 
@@ -30,7 +30,7 @@ export class GroupMessageStore {
     const now = Date.now();
     const {messages} = this.history(message.groupId);
     const previous = messages.get(message.id);
-    if (previous && previous.receivedAt + messageTtl > now) {
+    if (previous && previous.receivedAt + this.messageTtl > now) {
       // Both event types can describe the same message. Keep the original position
       // and any reference details present in only one of the deliveries.
       if (!previous.message.isBot) {
@@ -47,7 +47,7 @@ export class GroupMessageStore {
     }
     messages.delete(message.id);
     messages.set(message.id, {message: Object.freeze(message), receivedAt: now});
-    if (messages.size > messageLimit) {
+    if (messages.size > this.messageLimit) {
       const oldest = messages.keys().next();
       if (!oldest.done) messages.delete(oldest.value);
     }
@@ -58,7 +58,7 @@ export class GroupMessageStore {
     const now = Date.now();
     const entries = this.groups.get(groupId)?.messages.values() ?? [];
     return Object.freeze(Array.from(entries)
-      .filter(entry => entry.receivedAt + messageTtl > now)
+      .filter(entry => entry.receivedAt + this.messageTtl > now)
       .map(entry => entry.message));
   }
 
@@ -87,7 +87,7 @@ export class GroupMessageStore {
       const now = Date.now();
       for (const [groupId, {messages, triggers}] of this.groups) {
         for (const [id, entry] of messages) {
-          if (entry.receivedAt + messageTtl <= now) messages.delete(id);
+          if (entry.receivedAt + this.messageTtl <= now) messages.delete(id);
         }
         for (const [id, expiry] of triggers) {
           if (expiry <= now) triggers.delete(id);

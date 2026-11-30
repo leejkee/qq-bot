@@ -12,8 +12,8 @@ function load() {
   }
 }
 const config = load();
-const conversation = createGroupConversation(createCompletion(config.llm), config.llm.systemPrompt);
-const bot = createGroupBot({...config, consoleProbe}, conversation);
+const conversation = createGroupConversation(createCompletion(config.llm), config.llm.systemPrompt, undefined, config.window);
+const bot = createGroupBot({...config, consoleProbe, imageInput: config.llm.imageInput}, conversation);
 try {
   // Await the SDK operations directly: its Session.start does not propagate async token/port failures.
   await bot.sessionManager.getAccessToken();

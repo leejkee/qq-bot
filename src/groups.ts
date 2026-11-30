@@ -3,7 +3,10 @@ import type { Config } from './config.js';
 import type { GroupConversation } from './conversation.js';
 import { GroupMessageStore, type GroupSnapshot } from './group-messages.js';
 import { GroupReplyQueue } from './group-reply-queue.js';
+import { readQuestionImageUrls } from './qq-images.js';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+
+type GroupQuestionEvent = GroupMessageEvent & {questionImages?: readonly string[] | null};
 
 function readIsYou(mention: unknown): boolean | null {
   if (mention && typeof mention === 'object' && 'is_you' in mention && typeof mention.is_you === 'boolean') {
@@ -25,11 +28,14 @@ function readAttachmentPlaceholder(attachment: unknown) {
 
 export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
   private probeKey?: Buffer;
+  imageInput = false;
   enableEventProbe() {
     this.probeKey = randomBytes(32);
   }
   readonly pendingReplies = new Set<Promise<void>>();
-  readonly groupMessages = new GroupMessageStore();
+  constructor(options: ConstructorParameters<typeof Bot<ReceiverMode.WEBHOOK>>[0], readonly groupMessages = new GroupMessageStore()) {
+    super(options);
+  }
   override dispatchEvent(type: string, packet: DataPacket) {
     // SDK 1.2.3 maps both GROUP_MESSAGE_CREATE and GROUP_AT_MESSAGE_CREATE to message.group.
     const data = packet.d;
@@ -61,7 +67,7 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
     if (typeof senderId !== 'string' || !senderId) return;
     const content = typeof data.content === 'string' ? data.content.replace(/<@!?[^<>\s]+>/g, '').trim() : '';
     const attachments: unknown[] = Array.isArray(data.attachments) ? data.attachments : [];
-    const historyContent = content || attachments.map(readAttachmentPlaceholder).join(' ');
+    const historyContent = [content, ...attachments.map(readAttachmentPlaceholder)].filter(Boolean).join(' ');
     if (!historyContent) return;
 
     const sceneExtensions: unknown[] = Array.isArray(data.message_scene?.ext) ? data.message_scene.ext : [];
@@ -73,6 +79,7 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
     const timestamp = typeof data.timestamp === 'string' ? Date.parse(data.timestamp) : NaN;
     this.groupMessages.record({
       id: data.id, groupId: group, senderId,
+      displayName: typeof author.username === 'string' ? author.username.trim().slice(0, 64) : undefined,
       timestamp: Number.isFinite(timestamp) ? timestamp : Date.now(),
       content: historyContent, messageIndex: messageIndex?.slice('msg_idx='.length) || undefined,
       replyTo: typeof replyTo === 'string' && replyTo ? replyTo : undefined,
@@ -80,17 +87,24 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
       mentionsBot, isBot: false
     });
     if (!mentionsBot || !content) return;
+    const questionImages = this.imageInput ? readQuestionImageUrls(attachments) : undefined;
     // Keep the existing text parser for the current question.
-    super.dispatchEvent(type, {...packet, d: {id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: []}});
+    super.dispatchEvent(type, {...packet, d: {
+      id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: [], questionImages
+    }});
   }
 }
 
-export function createGroupBot(config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & {eventProbe?: boolean; consoleProbe?: boolean}, answer: GroupConversation) {
+export function createGroupBot(
+  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
+  answer: GroupConversation
+) {
   const bot = new GroupBot({
     appid: config.appid, secret: config.secret, sandbox: config.sandbox, removeAt: true,
     intents: ['GROUP_AND_C2C_EVENT'], mode: ReceiverMode.WEBHOOK, port: 3000, path: '/qq/callback',
     logLevel: 'off'
-  });
+  }, new GroupMessageStore(config.store?.messages, config.store && config.store.minutes * 60_000));
+  bot.imageInput = config.imageInput ?? false;
   if (config.eventProbe || config.consoleProbe) bot.enableEventProbe();
   if (config.consoleProbe) {
     bot.receiver.on('packet', (packet: DataPacket) => {
@@ -141,7 +155,7 @@ export function createGroupBot(config: Pick<Config, 'appid' | 'secret' | 'sandbo
     return request;
   });
   const queue = new GroupReplyQueue();
-  async function handleMessage(event: GroupMessageEvent, question: string, snapshot: GroupSnapshot) {
+  async function handleMessage(event: GroupQuestionEvent, question: string, snapshot: GroupSnapshot) {
     const started = Date.now();
     const requestId = randomUUID();
     const logStage = (stage: string, since: number, details: Record<string, unknown> = {}) => {
@@ -173,7 +187,7 @@ export function createGroupBot(config: Pick<Config, 'appid' | 'secret' | 'sandbo
     }
     const modelStarted = Date.now();
     let text: string;
-    const result = await answer(question, snapshot);
+    const result = await answer(question, snapshot, event.questionImages, snapshot.find(message => message.id === event.message_id));
     if (result.ok) {
       text = result.text;
       logStage('model_answered', modelStarted);
@@ -181,7 +195,9 @@ export function createGroupBot(config: Pick<Config, 'appid' | 'secret' | 'sandbo
       logStage('model_failed', modelStarted, {
         reason: result.reason, status: result.status
       });
-      text = '暂时无法回答，请稍后重新 @ 我。';
+      text = result.reason === 'image_unavailable'
+        ? '暂时无法读取这条消息里的图片。请重新发送，或把图里的关键信息打成文字。'
+        : '暂时无法回答，请稍后重新 @ 我。';
     }
     const sending = Date.now();
     try {
@@ -204,10 +220,12 @@ export function createGroupBot(config: Pick<Config, 'appid' | 'secret' | 'sandbo
       logStage('qq_reply_failed', sending, {qq_code: code ? Number(code[1]) : undefined});
     }
   }
-  bot.on('message.group', (event: GroupMessageEvent) => {
+  bot.on('message.group', (event: GroupQuestionEvent) => {
     const segments = Array.isArray(event.message) ? event.message : [event.message];
     const question = segments.map(s => typeof s === 'object' && s.type === 'text' ? s.data.text : '').join('').trim();
     if (!question || bot.groupMessages.hasTriggered(event.group_id, event.message_id)) return;
+    if ((event.questionImages === null || event.questionImages?.length) &&
+        !question.replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\s\u200D\uFE0F]/gu, '')) return;
     const snapshot = bot.groupMessages.snapshot(event.group_id);
     const reply = queue.enqueue(event.group_id, () => handleMessage(event, question, snapshot));
     if (!reply) {

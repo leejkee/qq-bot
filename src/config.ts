@@ -16,6 +16,12 @@ export function readConfig(env: NodeJS.ProcessEnv) {
   if (search === 'true' && !isDeepSeekChatEndpoint(url)) {
     throw new Error('LLM_WEB_SEARCH 需要 DeepSeek 官方 Chat Completions 地址');
   }
+  const model = env.LLM_MODEL!.trim();
+  const imageInput = env.LLM_IMAGE_INPUT?.trim() ?? 'false';
+  if (imageInput !== 'true' && imageInput !== 'false') throw new Error('LLM_IMAGE_INPUT 需要 true 或 false');
+  if (imageInput === 'true' && (model !== 'deepseek-flash' || !isDeepSeekChatEndpoint(url))) {
+    throw new Error('LLM_IMAGE_INPUT 需要 DeepSeek 官方 Chat Completions 地址和 deepseek-flash 模型');
+  }
   const mode = env.NODE_ENV ?? 'development';
   if (!['development', 'test', 'production'].includes(mode)) throw new Error('NODE_ENV 无效');
   function directory(key: string, fallback: string) {
@@ -26,6 +32,12 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     return resolve(path);
   }
   const configDir = directory('QQBOT_CONFIG_DIR', './config');
+  function integer(key: string, fallback: number, maximum: number) {
+    const raw = env[key]?.trim() ?? String(fallback);
+    const value = Number(raw);
+    if (!/^\d+$/.test(raw) || value < 1 || value > maximum) throw new Error(key + ' 需要 1 到 ' + maximum + ' 的整数');
+    return value;
+  }
   const promptFile = env.LLM_SYSTEM_PROMPT_FILE?.trim();
   let systemPrompt: string | undefined;
   if (promptFile) {
@@ -38,11 +50,14 @@ export function readConfig(env: NodeJS.ProcessEnv) {
   }
   return {
     configDir,
+    window: {messages: integer('CONTEXT_MAX_MESSAGES', 30, 2000), minutes: integer('CONTEXT_WINDOW_MINUTES', 10, 1440),
+      tokens: integer('CONTEXT_HISTORY_TOKENS', 1500, 100000)},
+    store: {messages: integer('GROUP_STORE_MAX_MESSAGES', 200, 2000), minutes: integer('GROUP_STORE_TTL_MINUTES', 60, 1440)},
     eventProbe: probe === 'true',
     dataDir: directory('QQBOT_DATA_DIR', './data'),
     logDir: directory('QQBOT_LOG_DIR', './logs'),
     appid: env.BOT_APPID!.trim(), secret: env.BOT_SECRET!, sandbox: env.BOT_SANDBOX === 'true',
-    llm: {url: url.href, key: env.LLM_API_KEY!, model: env.LLM_MODEL!.trim(), webSearch: search === 'true', systemPrompt}
+    llm: {url: url.href, key: env.LLM_API_KEY!, model, webSearch: search === 'true', imageInput: imageInput === 'true', systemPrompt}
   };
 }
 export type Config = ReturnType<typeof readConfig>;
