@@ -5,8 +5,8 @@ import {setImmediate as nextTurn} from 'node:timers/promises';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {readConfig} from '../src/config.ts';
+import {join, resolve} from 'node:path';
+import {readConfig, readStartupConfig} from '../src/config.ts';
 import {createGroupBot} from '../src/groups.ts';
 import {GroupReplyQueue} from '../src/group-reply-queue.ts';
 import {createCompletion} from '../src/llm.ts';
@@ -59,6 +59,11 @@ test('config validation and restart with a changed model', () => {
   assert.throws(() => readConfig({...env, LLM_IMAGE_INPUT: 'true'}), /DeepSeek/);
   assert.throws(() => readConfig({...visionEnv, LLM_MODEL: 'test-model'}), /deepseek-flash/);
   assert.equal(readConfig(visionEnv).llm.imageInput, true);
+});
+
+test('the checked-in init.config works with the production startup environment', () => {
+  const release = readStartupConfig({...visionEnv, NODE_ENV: 'production'});
+  assert.equal(release.configDir, resolve('/etc/qq-bot'));
 });
 
 test('a configured prompt file becomes a system message before the current question', async t => {
