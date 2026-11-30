@@ -1,6 +1,6 @@
 import {AnswerError, type ChatMessage} from './conversation.js';
 
-type ModelConfig = {url: string; key: string; model: string; webSearch: boolean};
+type ModelConfig = {url: string; key: string; model: string; webSearch: boolean; timeoutMs: number};
 
 export function isDeepSeekChatEndpoint(url: URL) {
   return url.origin === 'https://api.deepseek.com' &&
@@ -28,7 +28,7 @@ export function createCompletion(config: ModelConfig, request = fetch) {
       tools, thinking: {type: readUrl ? 'disabled' : 'enabled'}
     } : {};
     const response = await request(config.url, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60_000),
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(config.timeoutMs),
       headers: {authorization: 'Bearer ' + config.key, 'content-type': 'application/json'},
       body: JSON.stringify({model: config.model, stream: false, messages, ...webTools})
     });

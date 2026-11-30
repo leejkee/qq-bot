@@ -1,9 +1,25 @@
 import {isAbsolute, resolve} from 'node:path';
 import {readFileSync} from 'node:fs';
+import {parseEnv} from 'node:util';
 import {isDeepSeekChatEndpoint} from './llm.js';
 
+const keys = ['BOT_APPID', 'BOT_SECRET', 'BOT_SANDBOX', 'LLM_CHAT_URL', 'LLM_API_KEY', 'LLM_MODEL'] as const;
+
+export function readStartupConfig(environment: NodeJS.ProcessEnv) {
+  let settings: Record<string, string | undefined>;
+  try {
+    settings = parseEnv(readFileSync('init.config', 'utf8'));
+  } catch {
+    throw new Error('无法加载项目目录中的 init.config');
+  }
+  for (const key of keys) {
+    if (Object.hasOwn(settings, key)) throw new Error(key + ' 应配置在 .env 中');
+    settings[key] = environment[key];
+  }
+  return readConfig({...settings, NODE_ENV: environment.NODE_ENV});
+}
+
 export function readConfig(env: NodeJS.ProcessEnv) {
-  const keys = ['BOT_APPID', 'BOT_SECRET', 'BOT_SANDBOX', 'LLM_CHAT_URL', 'LLM_API_KEY', 'LLM_MODEL'] as const;
   const missing = keys.filter(key => !env[key]?.trim());
   if (missing.length) throw new Error('缺少 ' + missing.join(', '));
   const url = URL.parse(env.LLM_CHAT_URL!);
@@ -24,14 +40,14 @@ export function readConfig(env: NodeJS.ProcessEnv) {
   }
   const mode = env.NODE_ENV ?? 'development';
   if (!['development', 'test', 'production'].includes(mode)) throw new Error('NODE_ENV 无效');
-  function directory(key: string, fallback: string) {
-    const path = env[key] ?? (mode === 'production' ? '' : fallback);
+  function directory(key: string, fallback: string, production: string) {
+    const path = env[key] ?? (mode === 'production' ? production : fallback);
     if (!path.trim() || (mode === 'production' && !isAbsolute(path))) {
       throw new Error(key + ' 需要有效的目录路径，生产环境需要绝对路径');
     }
     return resolve(path);
   }
-  const configDir = directory('QQBOT_CONFIG_DIR', './config');
+  const configDir = directory('QQBOT_CONFIG_DIR', './config', '/etc/qq-bot');
   function integer(key: string, fallback: number, maximum: number) {
     const raw = env[key]?.trim() ?? String(fallback);
     const value = Number(raw);
@@ -54,10 +70,11 @@ export function readConfig(env: NodeJS.ProcessEnv) {
       tokens: integer('CONTEXT_HISTORY_TOKENS', 1500, 100000)},
     store: {messages: integer('GROUP_STORE_MAX_MESSAGES', 200, 2000), minutes: integer('GROUP_STORE_TTL_MINUTES', 60, 1440)},
     eventProbe: probe === 'true',
-    dataDir: directory('QQBOT_DATA_DIR', './data'),
-    logDir: directory('QQBOT_LOG_DIR', './logs'),
+    dataDir: directory('QQBOT_DATA_DIR', './data', '/var/lib/qq-bot'),
+    logDir: directory('QQBOT_LOG_DIR', './logs', '/var/log/qq-bot'),
     appid: env.BOT_APPID!.trim(), secret: env.BOT_SECRET!, sandbox: env.BOT_SANDBOX === 'true',
-    llm: {url: url.href, key: env.LLM_API_KEY!, model, webSearch: search === 'true', imageInput: imageInput === 'true', systemPrompt}
+    llm: {url: url.href, key: env.LLM_API_KEY!, model, webSearch: search === 'true', imageInput: imageInput === 'true', systemPrompt,
+      timeoutMs: integer('LLM_REQUEST_TIMEOUT_SECONDS', 60, Math.floor(0x7fffffff / 1000)) * 1000}
   };
 }
 export type Config = ReturnType<typeof readConfig>;

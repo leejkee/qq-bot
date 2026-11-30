@@ -25,7 +25,8 @@ test('probe reads project .env while release relies on the service environment',
   const directory = mkdtempSync(join(tmpdir(), 'qq-bot-probe-'));
   t.after(() => rmSync(directory, {recursive: true, force: true}));
   const path = join(directory, '.env');
-  const settings = {...env, LLM_SYSTEM_PROMPT_FILE: 'missing-prompt'};
+  const settings = {...env, LLM_SYSTEM_PROMPT_FILE: 'ignored-legacy-value', CONTEXT_MAX_MESSAGES: 'invalid'};
+  writeFileSync(join(directory, 'init.config'), 'LLM_SYSTEM_PROMPT_FILE=missing-prompt\n');
   writeFileSync(path, Object.entries(settings).map(([key, value]) => key + '=' + value).join('\n'));
   const entry = join(process.cwd(), 'src/index.ts');
   const args = ['--import', import.meta.resolve('tsx'), entry];
@@ -41,12 +42,14 @@ test('probe reads project .env while release relies on the service environment',
 });
 
 test('config validation and restart with a changed model', () => {
+  assert.equal(config.llm.timeoutMs, 60_000);
+  assert.throws(() => readConfig({...env, LLM_REQUEST_TIMEOUT_SECONDS: '0'}), /LLM_REQUEST_TIMEOUT_SECONDS/);
   assert.equal(config.eventProbe, false);
   assert.throws(() => readConfig({...env, QQBOT_EVENT_PROBE: '1'}), /QQBOT_EVENT_PROBE/);
   const failed = spawnSync(process.execPath, ['--import','tsx','src/index.ts'], {env: {PATH: process.env.PATH, NODE_ENV: 'test'}, encoding: 'utf8'});
   assert.equal(failed.status, 78);
   assert.match(failed.stderr, /BOT_APPID/);
-  assert.throws(() => readConfig({...env, NODE_ENV: 'production'}), /QQBOT_CONFIG_DIR/);
+  assert.ok(readConfig({...env, NODE_ENV: 'production'}).configDir.endsWith('qq-bot'));
   assert.throws(() => readConfig({...env, NODE_ENV: 'production', QQBOT_CONFIG_DIR: './config'}), /QQBOT_CONFIG_DIR/);
   assert.throws(() => readConfig({...env,BOT_SANDBOX:'0'}), /BOT_SANDBOX/);
   assert.throws(() => readConfig({...env,LLM_CHAT_URL:'http://example.org'}), /LLM_CHAT_URL/);
@@ -64,12 +67,13 @@ test('a configured prompt file becomes a system message before the current quest
   const prompt = '请直接回答问题。\n需要时注明来源。';
   const filename = 'system-prompt.txt';
   const path = join(directory, filename);
-  const settings = {...env, QQBOT_CONFIG_DIR: directory, LLM_SYSTEM_PROMPT_FILE: filename};
+  const settings = {...env, QQBOT_CONFIG_DIR: directory, LLM_SYSTEM_PROMPT_FILE: filename, LLM_REQUEST_TIMEOUT_SECONDS: '120'};
   assert.throws(() => readConfig(settings), /无法读取 LLM_SYSTEM_PROMPT_FILE/);
   writeFileSync(path, '  \n', 'utf8');
   assert.throws(() => readConfig(settings), /文件为空/);
   writeFileSync(path, prompt + '\n', 'utf8');
   const {llm} = readConfig(settings);
+  const timeout = t.mock.method(AbortSignal, 'timeout');
   assert.equal(readConfig({...settings, LLM_SYSTEM_PROMPT_FILE: path}).llm.systemPrompt, prompt);
   const complete = createCompletion(llm, async (_url, options) => {
     assert.deepEqual(JSON.parse(options.body).messages, [
@@ -79,6 +83,7 @@ test('a configured prompt file becomes a system message before the current quest
     return Response.json({choices: [{message: {content: '你好！'}}]});
   });
   assert.deepEqual(await createGroupConversation(complete, llm.systemPrompt)('你好'), {ok: true, text: '你好！'});
+  assert.deepEqual(timeout.mock.calls[0].arguments, [120_000]);
 });
 
 test('signed webhook, independent questions, slow responses, redelivery and send failures', async t => {

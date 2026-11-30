@@ -53,7 +53,7 @@ SSH 连接信息由本地 SSH Config 管理。
 
 1. 确认 deploy-agent 已存在，Debian 使用 systemd，`/usr/bin/node` 为 22 或以上版本，部署账号能使用 pnpm 10.25.0。
 2. 在管理员控制的目录审核同一版本的 `deploy/install.sh` 和 `deploy/qq-bot.service`，再执行 `sudo bash deploy/install.sh`。脚本初始化运行用户、目录和权限，安装并启用服务。已有单元内容不同时脚本退出，交由管理员核对。
-3. 管理员自行准备 root 持有、模式 0600 的 `/etc/qq-bot/.env`。保留业务变量，设置 `QQBOT_CONFIG_DIR=/etc/qq-bot`、`QQBOT_DATA_DIR=/var/lib/qq-bot`、`QQBOT_LOG_DIR=/var/log/qq-bot`。省略 NODE_ENV，由服务模板设置 production。Agent 不接触原配置或密钥。
+3. 管理员自行准备 root 持有、模式 0600 的 `/etc/qq-bot/.env`。仅填写 `.env.example` 中的六个 QQ 和模型连接变量。普通设置从 `/opt/qq-bot/init.config` 读取，升级时将旧环境文件中的自定义普通设置迁入该文件。生产配置、数据、日志目录分别默认为 `/etc/qq-bot`、`/var/lib/qq-bot`、`/var/log/qq-bot`。省略 NODE_ENV，由服务模板设置 production。Agent 不接触原配置或密钥。
 4. 将项目检出到 /opt/qq-bot，确保 deploy-agent 可更新，运行用户可读取和遍历构建产物与依赖。首次切换前由管理员确认旧实例已退出，随后按以下流程构建并启动。
 
 ## 4. 部署前检查
