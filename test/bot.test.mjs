@@ -5,21 +5,28 @@ import {setImmediate as nextTurn} from 'node:timers/promises';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {readConfig} from '../src/config.ts';
+import {join, resolve} from 'node:path';
+import {readConfig, readStartupConfig} from '../src/config.ts';
 import {createGroupBot} from '../src/groups.ts';
+import {GroupReplyQueue} from '../src/group-reply-queue.ts';
 import {createCompletion} from '../src/llm.ts';
 import {createGroupConversation} from '../src/conversation.ts';
+import {downloadQuestionImage} from '../src/qq-images.ts';
 
 const env = {BOT_APPID: 'qq-app', BOT_SECRET: 'fixture!', BOT_SANDBOX: 'true',
   LLM_CHAT_URL: 'https://example.invalid/chat', LLM_API_KEY: 'fixture', LLM_MODEL: 'test-model'};
 const config = readConfig(env);
+const visionEnv = {...env, LLM_IMAGE_INPUT: 'true', LLM_MODEL: 'deepseek-flash',
+  LLM_CHAT_URL: 'https://api.deepseek.com/chat/completions'};
+const imagePng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWnUAAAAASUVORK5CYII=';
+const qqImage = {content_type: 'image/png', url: 'multimedia.nt.qq.com.cn/download?fileid=fixture-image'};
 
 test('probe reads project .env while release relies on the service environment', t => {
   const directory = mkdtempSync(join(tmpdir(), 'qq-bot-probe-'));
   t.after(() => rmSync(directory, {recursive: true, force: true}));
   const path = join(directory, '.env');
-  const settings = {...env, LLM_SYSTEM_PROMPT_FILE: 'missing-prompt'};
+  const settings = {...env, LLM_SYSTEM_PROMPT_FILE: 'ignored-legacy-value', CONTEXT_MAX_MESSAGES: 'invalid'};
+  writeFileSync(join(directory, 'init.config'), 'LLM_SYSTEM_PROMPT_FILE=missing-prompt\n');
   writeFileSync(path, Object.entries(settings).map(([key, value]) => key + '=' + value).join('\n'));
   const entry = join(process.cwd(), 'src/index.ts');
   const args = ['--import', import.meta.resolve('tsx'), entry];
@@ -35,16 +42,28 @@ test('probe reads project .env while release relies on the service environment',
 });
 
 test('config validation and restart with a changed model', () => {
+  assert.equal(config.llm.timeoutMs, 60_000);
+  assert.throws(() => readConfig({...env, LLM_REQUEST_TIMEOUT_SECONDS: '0'}), /LLM_REQUEST_TIMEOUT_SECONDS/);
   assert.equal(config.eventProbe, false);
   assert.throws(() => readConfig({...env, QQBOT_EVENT_PROBE: '1'}), /QQBOT_EVENT_PROBE/);
   const failed = spawnSync(process.execPath, ['--import','tsx','src/index.ts'], {env: {PATH: process.env.PATH, NODE_ENV: 'test'}, encoding: 'utf8'});
   assert.equal(failed.status, 78);
   assert.match(failed.stderr, /BOT_APPID/);
-  assert.throws(() => readConfig({...env, NODE_ENV: 'production'}), /QQBOT_CONFIG_DIR/);
+  assert.ok(readConfig({...env, NODE_ENV: 'production'}).configDir.endsWith('qq-bot'));
   assert.throws(() => readConfig({...env, NODE_ENV: 'production', QQBOT_CONFIG_DIR: './config'}), /QQBOT_CONFIG_DIR/);
   assert.throws(() => readConfig({...env,BOT_SANDBOX:'0'}), /BOT_SANDBOX/);
   assert.throws(() => readConfig({...env,LLM_CHAT_URL:'http://example.org'}), /LLM_CHAT_URL/);
   assert.equal(readConfig({...env,BOT_SANDBOX:'false',LLM_MODEL:'another'}).llm.model,'another');
+  assert.equal(config.llm.imageInput, false);
+  assert.throws(() => readConfig({...visionEnv, LLM_IMAGE_INPUT: 'yes'}), /LLM_IMAGE_INPUT/);
+  assert.throws(() => readConfig({...env, LLM_IMAGE_INPUT: 'true'}), /DeepSeek/);
+  assert.throws(() => readConfig({...visionEnv, LLM_MODEL: 'test-model'}), /deepseek-flash/);
+  assert.equal(readConfig(visionEnv).llm.imageInput, true);
+});
+
+test('the checked-in init.config works with the production startup environment', () => {
+  const release = readStartupConfig({...visionEnv, NODE_ENV: 'production'});
+  assert.equal(release.configDir, resolve('/etc/qq-bot'));
 });
 
 test('a configured prompt file becomes a system message before the current question', async t => {
@@ -53,12 +72,13 @@ test('a configured prompt file becomes a system message before the current quest
   const prompt = '请直接回答问题。\n需要时注明来源。';
   const filename = 'system-prompt.txt';
   const path = join(directory, filename);
-  const settings = {...env, QQBOT_CONFIG_DIR: directory, LLM_SYSTEM_PROMPT_FILE: filename};
+  const settings = {...env, QQBOT_CONFIG_DIR: directory, LLM_SYSTEM_PROMPT_FILE: filename, LLM_REQUEST_TIMEOUT_SECONDS: '120'};
   assert.throws(() => readConfig(settings), /无法读取 LLM_SYSTEM_PROMPT_FILE/);
   writeFileSync(path, '  \n', 'utf8');
   assert.throws(() => readConfig(settings), /文件为空/);
   writeFileSync(path, prompt + '\n', 'utf8');
   const {llm} = readConfig(settings);
+  const timeout = t.mock.method(AbortSignal, 'timeout');
   assert.equal(readConfig({...settings, LLM_SYSTEM_PROMPT_FILE: path}).llm.systemPrompt, prompt);
   const complete = createCompletion(llm, async (_url, options) => {
     assert.deepEqual(JSON.parse(options.body).messages, [
@@ -68,22 +88,35 @@ test('a configured prompt file becomes a system message before the current quest
     return Response.json({choices: [{message: {content: '你好！'}}]});
   });
   assert.deepEqual(await createGroupConversation(complete, llm.systemPrompt)('你好'), {ok: true, text: '你好！'});
+  assert.deepEqual(timeout.mock.calls[0].arguments, [120_000]);
 });
 
 test('signed webhook, independent questions, slow responses, redelivery and send failures', async t => {
   const requests = [], sends = [], logs = [];
+  const downloads = [];
+  const snapshots = new Map();
   t.mock.method(console, 'info', line => logs.push(JSON.parse(line)));
   const slow = Promise.withResolvers();
-  const complete = createCompletion(config.llm, async (_url, options) => {
+  const visionConfig = readConfig(visionEnv);
+  const complete = createCompletion(visionConfig.llm, async (_url, options) => {
     const body = JSON.parse(options.body);
     requests.push(body);
     const question = body.messages[0].content;
+    if (Array.isArray(question)) return Response.json({choices: [{message: {content: '图片回答'}}]});
     if (question === 'slow') await slow.promise;
     if (question === 'timeout') throw new DOMException('timeout', 'TimeoutError');
     if (question === 'error') return new Response(null, {status: 503});
     return Response.json({choices: [{message: {content: question === 'empty' ? '  ' : '<image> '+question}}]});
   });
-  const bot = createGroupBot({...config, consoleProbe: true}, createGroupConversation(complete));
+  const answer = createGroupConversation(complete, undefined, url => downloadQuestionImage(url, async source => {
+    downloads.push(source.href);
+    if (source.searchParams.get('fileid') === 'expired') return new Response(null, {status: 403});
+    return new Response(Buffer.from(imagePng, 'base64'));
+  }));
+  const bot = createGroupBot({...visionConfig, consoleProbe: true, imageInput: visionConfig.llm.imageInput}, (question, snapshot, images) => {
+    snapshots.set(question, snapshot);
+    return answer(question, snapshot, images);
+  });
   bot.self_id = 'self';
   bot.request.defaults.adapter = async req => {
     sends.push({url:req.url, data: JSON.parse(req.data)});
@@ -93,7 +126,11 @@ test('signed webhook, independent questions, slow responses, redelivery and send
         status: 403, headers: {'x-tps-trace-id': 'test-trace'}, config: req
       }});
     }
-    return {data: {id:'sent'}, status:200, statusText:'OK', headers:{}, config:req};
+    const {msg_id: id, msg_seq: sequence} = sends.at(-1).data;
+    let data = {id:`sent-${id}-${sequence}`};
+    if (id === 'queued') data = {};
+    if (id === 'softfail' && sequence === 2) data = {code: 304023};
+    return {data, status:200, statusText:'OK', headers:{}, config:req};
   };
   const server = bot.receiver.handler.server;
   const listen = server.listen;
@@ -140,8 +177,11 @@ test('signed webhook, independent questions, slow responses, redelivery and send
   ]);
   assert.deepEqual(ordinary.map(log => log.mention_is_you), [[], [false], [null]]);
   assert.equal(observations().length,5);
+  assert.equal(bot.groupMessages.snapshot('A').find(message => message.id === 'blank').content, '[图片]');
+  await post({...at('same','slow'),t:'GROUP_MESSAGE_CREATE'});
   const first = {...at('same','<@group-scoped> slow',{
-    mentions:[{id:'group-scoped',is_you:true}], message_reference:{content:'history'},attachments:[{filename:'ignore'}]
+    mentions:[{id:'group-scoped',is_you:true}], message_reference:{content:'history',message_id:'normal'},
+    message_scene:{ext:['msg_idx=100', 'ref_msg_idx=90', 'auth_token=secret-test']}, attachments:[{filename:'ignore'}]
   }),t:'GROUP_MESSAGE_CREATE'};
   assert.equal((await post(first)).status,200);
   await post(first);
@@ -160,20 +200,41 @@ test('signed webhook, independent questions, slow responses, redelivery and send
   assert.equal(events[0].mentions_self_by_id, false);
   assert.ok(events[0].has_reference && events[0].has_attachments);
   assert.doesNotMatch(JSON.stringify(observations()), /机器人昵称|<@!|history|member_openid|slow/);
+  await post(at('queued','queued'));
+  await post({...at('later','later'),t:'GROUP_MESSAGE_CREATE'});
+  assert.deepEqual(requests.map(request => request.messages[0].content), ['slow', 'second']);
+  assert.equal(sends.length,3);
+  const firstSnapshot = snapshots.get('slow');
+  assert.ok(Object.isFrozen(firstSnapshot) && firstSnapshot.every(Object.isFrozen));
+  assert.equal(firstSnapshot.filter(message => message.id === 'same').length, 1);
+  const trigger = firstSnapshot.find(message => message.id === 'same');
+  assert.equal(trigger.mentionsBot, true);
+  assert.equal(trigger.replyTo, 'normal');
+  assert.equal(trigger.messageIndex, '100');
+  assert.equal(trigger.replyToIndex, '90');
+  assert.ok(firstSnapshot.some(message => message.id === 'normal'));
+  assert.ok(!firstSnapshot.some(message => message.id === 'queued'));
+  assert.doesNotMatch(JSON.stringify(firstSnapshot), /secret-test|history/);
+  assert.deepEqual(snapshots.get('second').map(message => message.groupId), ['B']);
   slow.resolve();
-  await nextTurn();
+  await Promise.all(bot.pendingReplies);
+  const queuedSnapshot = snapshots.get('queued');
+  assert.ok(queuedSnapshot.some(message => message.id === 'queued'));
+  assert.ok(!queuedSnapshot.some(message => message.id === 'later' || message.isBot));
   const feedback = sends.filter(s => s.data.msg_seq === 1);
   assert.deepEqual(feedback.map(s => s.data.content), [
+    '正在烧脑中，请稍后...',
     '正在烧脑中，请稍后...',
     '正在烧脑中，请稍后...'
   ]);
   assert.deepEqual(sends.filter(s => s.data.msg_seq === 2).map(s=>[s.url,s.data.msg_id,s.data.content]),[
-    ['/v2/groups/B/messages','same','<image> second'],['/v2/groups/A/messages','same','<image> slow']]);
-  for(const q of ['timeout','empty','error','sendfail','next']) {
+    ['/v2/groups/B/messages','same','<image> second'],['/v2/groups/A/messages','same','<image> slow'],
+    ['/v2/groups/A/messages','queued','<image> queued']]);
+  for(const q of ['timeout','empty','error','sendfail','softfail','next']) {
     await post(at(q,q)); await post(at(q,q));
   }
-  await nextTurn();
-  assert.equal(sends.length,14);
+  await Promise.all(bot.pendingReplies);
+  assert.equal(sends.length,18);
   assert.ok(sends.every(s => s.data.msg_type === 0));
   const {timestamp, ...apiError} = logs.find(log => log.stage === 'qq_reply_api_error');
   assert.ok(Number.isFinite(Date.parse(timestamp)));
@@ -189,9 +250,85 @@ test('signed webhook, independent questions, slow responses, redelivery and send
   assert.equal(tracked.find(log => log.stage === 'qq_reply_receipt_probe').has_message_id, true);
   assert.deepEqual(tracked.filter(log => log.stage === 'qq_reply_sending').map(log => log.msg_seq), [1, 2]);
   assert.ok(tracked.filter(log => log.stage === 'qq_reply_sending').every(log => !log.has_mention_markup));
-  assert.ok(sends.filter(s => s.data.msg_seq === 2).slice(2,5).every(s=>s.data.content==='暂时无法回答，请稍后重新 @ 我。'));
-  const questions=['slow','second','timeout','empty','error','sendfail','next'];
-  assert.deepEqual(requests,questions.map(content=>({model:env.LLM_MODEL,stream:false,messages:[{role:'user',content}]})));
+  assert.ok(sends.filter(s => s.data.msg_seq === 2).slice(3,6).every(s=>s.data.content==='暂时无法回答，请稍后重新 @ 我。'));
+  assert.deepEqual(snapshots.get('next').filter(message => message.isBot).map(message => message.replyTo), ['same','queued']);
+  assert.ok(logs.some(log => log.stage === 'qq_reply_failed' && log.qq_code === 304023));
+  assert.equal(snapshots.get('next').find(message => message.replyTo === 'same').id, 'sent-same-2');
+  assert.match(snapshots.get('next').find(message => message.replyTo === 'queued').id, /^local:/);
+  const questions=['slow','second','queued','timeout','empty','error','sendfail','softfail','next'];
+  assert.deepEqual(requests,questions.map(content=>({model:visionEnv.LLM_MODEL,stream:false,messages:[{role:'user',content}]})));
+
+  const prompt = '这是什么？https://example.invalid/page';
+  await post({...at('photo-only', '', {attachments: [qqImage]}), t: 'GROUP_MESSAGE_CREATE'});
+  await post(at('photo-emoji', '<@!self> 😂', {attachments: [qqImage]}));
+  assert.deepEqual(downloads, []);
+  assert.equal(sends.length, 18);
+  const mixed = {...at('photo-question', '<@!self> ' + prompt, {
+    mentions: [{is_you: true}], attachments: [qqImage], msg_elements: [{attachments: [qqImage]}]
+  }), t: 'GROUP_MESSAGE_CREATE'};
+  assert.equal((await post(mixed)).status, 200);
+  await post(mixed);
+  await Promise.all(bot.pendingReplies);
+  assert.deepEqual(downloads, ['https://' + qqImage.url]);
+  assert.deepEqual(requests.slice(questions.length), [{model: visionEnv.LLM_MODEL, stream: false, messages: [
+    {role: 'user', content: [{type: 'text', text: prompt}, {type: 'image_url', image_url: {url: 'data:image/png;base64,' + imagePng}}]}
+  ]}]);
+  assert.equal(snapshots.get(prompt).find(message => message.id === 'photo-question').content, prompt + ' [图片]');
+
+  await post(at('expired-photo', '识别图片', {attachments: [{...qqImage, url: qqImage.url.replace('fixture-image', 'expired')}]}));
+  await post(at('after-photo', '普通文字'));
+  await Promise.all(bot.pendingReplies);
+  assert.deepEqual(requests.slice(questions.length + 1).map(request => request.messages), [[{role: 'user', content: '普通文字'}]]);
+  assert.match(sends.find(send => send.data.msg_id === 'expired-photo' && send.data.msg_seq === 2).data.content, /无法读取/);
+  assert.doesNotMatch(JSON.stringify([...snapshots]), /fixture-image|data:image|multimedia\.nt\.qq\.com\.cn/);
+  assert.doesNotMatch(JSON.stringify(logs), /fixture-image|data:image|multimedia\.nt\.qq\.com\.cn/);
+});
+
+test('current-question image download only accepts bounded image bytes from the QQ media endpoint', async () => {
+  const request = async (url, options) => {
+    assert.equal(url.origin, 'https://multimedia.nt.qq.com.cn');
+    assert.equal(options.redirect, 'error');
+    assert.ok(options.signal instanceof AbortSignal);
+    return new Response(Buffer.from(imagePng, 'base64'));
+  };
+  assert.equal(await downloadQuestionImage(qqImage.url, request), 'data:image/png;base64,' + imagePng);
+  let untrustedRequests = 0;
+  for (const url of ['https://example.invalid/download', 'http://' + qqImage.url,
+    'https://multimedia.nt.qq.com.cn.example.invalid/download', 'https://multimedia.nt.qq.com.cn/other']) {
+    assert.equal(await downloadQuestionImage(url, async () => { untrustedRequests++; return new Response(); }), undefined);
+  }
+  assert.equal(untrustedRequests, 0);
+  assert.equal(await downloadQuestionImage(qqImage.url, async () => new Response('not an image')), undefined);
+  const tooLarge = 4 * 1024 * 1024 + 1;
+  assert.equal(await downloadQuestionImage(qqImage.url, async () => new Response(new Uint8Array(tooLarge))), undefined);
+});
+
+test('reply queue limits active groups, per-group jobs and total outstanding jobs', async () => {
+  const queue = new GroupReplyQueue();
+  const firstGroup = Promise.withResolvers();
+  const otherGroups = Promise.withResolvers();
+  const started = [];
+  const jobs = ['A','B','C','D','E'].map(groupId => queue.enqueue(groupId, async () => {
+    started.push(groupId);
+    await (groupId === 'A' ? firstGroup.promise : otherGroups.promise);
+  }));
+  for (let index = 0; index < 3; index++) {
+    jobs.push(queue.enqueue('A', async () => { started.push('A' + index); }));
+  }
+  assert.equal(queue.enqueue('A', async () => {}), undefined);
+  for (let index = 0; index < 24; index++) {
+    jobs.push(queue.enqueue('later-' + index, async () => {}));
+  }
+  assert.ok(jobs.every(Boolean));
+  assert.equal(queue.enqueue('overflow', async () => {}), undefined);
+  await nextTurn();
+  assert.deepEqual(started, ['A','B','C','D']);
+  firstGroup.resolve();
+  await nextTurn();
+  assert.deepEqual(started, ['A','B','C','D','E']);
+  otherGroups.resolve();
+  await Promise.all(jobs);
+  assert.deepEqual(started.slice(-3), ['A0','A1','A2']);
 });
 
 test('DeepSeek deep search is opt-in and the provider runs it in a single request', async t => {

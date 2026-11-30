@@ -1,19 +1,19 @@
-import {readConfig} from './config.js';
+import {readStartupConfig} from './config.js';
 import {createGroupBot} from './groups.js';
 import {createCompletion} from './llm.js';
 import {createGroupConversation} from './conversation.js';
 
 const consoleProbe = process.argv.slice(2).includes('--console-probe');
 function load() {
-  try { return readConfig({...process.env, NODE_ENV: consoleProbe ? 'development' : process.env.NODE_ENV ?? 'production'}); }
+  try { return readStartupConfig({...process.env, NODE_ENV: consoleProbe ? 'development' : process.env.NODE_ENV ?? 'production'}); }
   catch (error) {
     console.error(error instanceof Error ? error.message : '配置无效');
     process.exit(78);
   }
 }
 const config = load();
-const conversation = createGroupConversation(createCompletion(config.llm), config.llm.systemPrompt);
-const bot = createGroupBot({...config, consoleProbe}, conversation);
+const conversation = createGroupConversation(createCompletion(config.llm), config.llm.systemPrompt, undefined, config.window);
+const bot = createGroupBot({...config, consoleProbe, imageInput: config.llm.imageInput}, conversation);
 try {
   // Await the SDK operations directly: its Session.start does not propagate async token/port failures.
   await bot.sessionManager.getAccessToken();
