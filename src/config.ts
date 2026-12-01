@@ -2,6 +2,7 @@ import {isAbsolute, resolve} from 'node:path';
 import {readFileSync} from 'node:fs';
 import {parseEnv} from 'node:util';
 import {isDeepSeekChatEndpoint} from './llm.js';
+import type {ReplyFormat} from './qq-reply-format.js';
 
 const keys = ['BOT_APPID', 'BOT_SECRET', 'BOT_SANDBOX', 'LLM_CHAT_URL', 'LLM_API_KEY', 'LLM_MODEL'] as const;
 
@@ -38,6 +39,8 @@ export function readConfig(env: NodeJS.ProcessEnv) {
   if (imageInput === 'true' && (model !== 'deepseek-flash' || !isDeepSeekChatEndpoint(url))) {
     throw new Error('LLM_IMAGE_INPUT 需要 DeepSeek 官方 Chat Completions 地址和 deepseek-flash 模型');
   }
+  const replyFormat = env.QQBOT_REPLY_FORMAT?.trim() ?? 'markdown';
+  if (replyFormat !== 'markdown' && replyFormat !== 'text') throw new Error('QQBOT_REPLY_FORMAT 需要 markdown 或 text');
   const mode = env.NODE_ENV ?? 'development';
   if (!['development', 'test', 'production'].includes(mode)) throw new Error('NODE_ENV 无效');
   function directory(key: string, fallback: string, production: string) {
@@ -65,7 +68,7 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     if (!systemPrompt) throw new Error('LLM_SYSTEM_PROMPT_FILE 指定的文件为空');
   }
   return {
-    configDir,
+    configDir, replyFormat: replyFormat as ReplyFormat,
     window: {messages: integer('CONTEXT_MAX_MESSAGES', 30, 2000), minutes: integer('CONTEXT_WINDOW_MINUTES', 10, 1440),
       tokens: integer('CONTEXT_HISTORY_TOKENS', 1500, 100000)},
     store: {messages: integer('GROUP_STORE_MAX_MESSAGES', 200, 2000), minutes: integer('GROUP_STORE_TTL_MINUTES', 60, 1440)},

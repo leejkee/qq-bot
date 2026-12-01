@@ -12,6 +12,8 @@ import {GroupReplyQueue} from '../src/group-reply-queue.ts';
 import {createCompletion} from '../src/llm.ts';
 import {createGroupConversation} from '../src/conversation.ts';
 import {downloadQuestionImage} from '../src/qq-images.ts';
+import {formatSystemPrompt, markdownToText} from '../src/qq-reply-format.ts';
+import {markdownBasicProbe, markdownProbe} from '../src/qq-markdown-probe.ts';
 
 const env = {BOT_APPID: 'qq-app', BOT_SECRET: 'fixture!', BOT_SANDBOX: 'true',
   LLM_CHAT_URL: 'https://example.invalid/chat', LLM_API_KEY: 'fixture', LLM_MODEL: 'test-model'};
@@ -113,7 +115,7 @@ test('signed webhook, independent questions, slow responses, redelivery and send
     if (source.searchParams.get('fileid') === 'expired') return new Response(null, {status: 403});
     return new Response(Buffer.from(imagePng, 'base64'));
   }));
-  const bot = createGroupBot({...visionConfig, consoleProbe: true, imageInput: visionConfig.llm.imageInput}, (question, snapshot, images) => {
+  const bot = createGroupBot({...visionConfig, replyFormat: 'text', consoleProbe: true, imageInput: visionConfig.llm.imageInput}, (question, snapshot, images) => {
     snapshots.set(question, snapshot);
     return answer(question, snapshot, images);
   });
@@ -382,4 +384,96 @@ test('DeepSeek enables link reading only for requests with a link in the current
     [undefined, undefined]
   ]);
   assert.deepEqual(bodies[0].messages, [link]);
+});
+
+test('Markdown configuration appends the formatting instruction to an existing system prompt', () => {
+  assert.equal(config.replyFormat, 'markdown');
+  assert.equal(readConfig({...env, QQBOT_REPLY_FORMAT: 'text'}).replyFormat, 'text');
+  assert.throws(() => readConfig({...env, QQBOT_REPLY_FORMAT: 'other'}), /QQBOT_REPLY_FORMAT/);
+  assert.match(formatSystemPrompt('原有提示。', 'markdown'), /^原有提示。\n\n你的回答将在 QQ/);
+  assert.equal(formatSystemPrompt('原有提示。', 'text'), '原有提示。');
+  assert.equal(formatSystemPrompt(undefined, 'text'), undefined);
+});
+
+test('plain text conversion preserves technical content and removes common display markers', () => {
+  const formula = String.raw`\[\frac{di_L}{dt}=\frac{V_L}{L}\]`;
+  const source = [
+    '## 结论', '', '- **加粗**、*斜体*、~~旧值~~', '- [示例](https://example.com/page)',
+    '---', '`x * y`、a*b + c*d、x_1 + x_2', formula, '```js', '  const a = "**literal**";', '```'
+  ].join('\n');
+  assert.equal(markdownToText(source), [
+    '结论', '', '• 加粗、斜体、〔划除：旧值〕', '• 示例 (https://example.com/page)',
+    '────────', 'x * y、a*b + c*d、x_1 + x_2', formula, '  const a = "**literal**";'
+  ].join('\n'));
+});
+
+test('native Markdown replies and controlled fallbacks keep the passive reply identity and original answer', async t => {
+  const sent = [], asked = [], logs = [];
+  const original = '## 答案\n\n**结论** ' + String.raw`\(F=ma\)`;
+  const plain = '答案\n\n结论 ' + String.raw`\(F=ma\)`;
+  t.mock.method(console, 'info', line => logs.push(JSON.parse(line)));
+  const bot = createGroupBot({...config, consoleProbe: true}, async question => {
+    asked.push(question);
+    return {ok: true, text: original};
+  });
+  const rejections = {
+    fallback: [400, 50056], invalid: [400, 50055], mixed: [400, 50057],
+    moderation: [400, 304080], limit: [429, 304049], unknown: [400, 12345], upstream: [503, 50055],
+    pending: [400, 304024], 'fallback-fails': [403, 50056], 'probe-denied': [403, 50056]
+  };
+  bot.request.defaults.adapter = async req => {
+    const body = JSON.parse(req.data);
+    sent.push(body);
+    const {msg_id, msg_type, msg_seq} = body;
+    if (msg_seq === 2 && msg_id === 'timeout') throw new Error('timeout after send');
+    const refusal = msg_type === 2 ? rejections[msg_id] : msg_seq === 2 && msg_id === 'fallback-fails' ? [400, 12345] : undefined;
+    if (refusal) {
+      throw Object.assign(new Error('rejected'), {config: req, response: {
+        status: refusal[0], data: JSON.stringify({code: refusal[1]}), headers: {}, config: req
+      }});
+    }
+    return {data: {id: 'receipt-' + msg_id + '-' + msg_seq}, status: 200, headers: {}, config: req};
+  };
+  function dispatch(id, content) {
+    return bot.dispatchEvent('GROUP_AT_MESSAGE_CREATE', {op: 0, d: {
+      id, group_openid: 'group', author: {member_openid: 'member'}, content
+    }});
+  }
+  const regularIds = ['success', ...Object.keys(rejections).filter(id => id !== 'probe-denied'), 'timeout'];
+  for (const id of regularIds) {
+    dispatch(id, 'question-' + id);
+    dispatch(id, 'question-' + id);
+    await Promise.all(bot.pendingReplies);
+  }
+  for (const [id, question] of [['probe-basic', 'QQMD-0'], ['probe-rich', 'QQMD-1'],
+    ['probe-text', 'QQMD-2'], ['probe-denied', 'QQMD-1']]) {
+    dispatch(id, question);
+    await Promise.all(bot.pendingReplies);
+  }
+  const byId = id => sent.filter(body => body.msg_id === id);
+  assert.deepEqual(byId('success'), [
+    {msg_id: 'success', msg_seq: 1, msg_type: 0, content: '正在烧脑中，请稍后...'},
+    {msg_id: 'success', msg_seq: 2, msg_type: 2, markdown: {content: original}}
+  ]);
+  for (const id of ['fallback', 'invalid', 'mixed', 'fallback-fails']) {
+    assert.deepEqual(byId(id).slice(1), [
+      {msg_id: id, msg_seq: 2, msg_type: 2, markdown: {content: original}},
+      {msg_id: id, msg_seq: 2, msg_type: 0, content: plain}
+    ]);
+  }
+  for (const id of ['moderation', 'limit', 'unknown', 'upstream', 'pending', 'timeout']) {
+    assert.equal(byId(id).length, 2);
+  }
+  assert.deepEqual(byId('probe-basic'), [
+    {msg_id: 'probe-basic', msg_seq: 1, msg_type: 2, markdown: {content: markdownBasicProbe}}
+  ]);
+  assert.equal(byId('probe-rich')[0].markdown.content, markdownProbe);
+  assert.equal(byId('probe-text')[0].content, markdownProbe);
+  assert.equal(byId('probe-denied').length, 1);
+  assert.deepEqual(asked, regularIds.map(id => 'question-' + id));
+  assert.deepEqual(bot.groupMessages.snapshot('group').filter(message => message.isBot)
+    .map(message => [message.replyTo, message.content]),
+  ['success', 'fallback', 'invalid', 'mixed'].map(id => [id, original]));
+  assert.equal(logs.filter(log => log.stage === 'qq_markdown_fallback').length, 4);
+  assert.equal(logs.filter(log => log.stage === 'qq_markdown_probe_failed').at(-1).qq_code, 50056);
 });

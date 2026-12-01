@@ -2,6 +2,7 @@ import {readStartupConfig} from './config.js';
 import {createGroupBot} from './groups.js';
 import {createCompletion} from './llm.js';
 import {createGroupConversation} from './conversation.js';
+import {formatSystemPrompt} from './qq-reply-format.js';
 
 const consoleProbe = process.argv.slice(2).includes('--console-probe');
 function load() {
@@ -12,7 +13,9 @@ function load() {
   }
 }
 const config = load();
-const conversation = createGroupConversation(createCompletion(config.llm), config.llm.systemPrompt, undefined, config.window);
+const conversation = createGroupConversation(
+  createCompletion(config.llm), formatSystemPrompt(config.llm.systemPrompt, config.replyFormat), undefined, config.window
+);
 const bot = createGroupBot({...config, consoleProbe, imageInput: config.llm.imageInput}, conversation);
 try {
   // Await the SDK operations directly: its Session.start does not propagate async token/port failures.

@@ -1,0 +1,42 @@
+export const markdownBasicProbe = '# QQ Markdown 联调\n\n**基础语法**\n\n- 第一项\n- 第二项';
+
+export const markdownProbe = [
+  '# 一级标题',
+  '## 二级标题',
+  '',
+  '**加粗**、*斜体*、~~删除线~~',
+  '',
+  '这是第一段。',
+  '',
+  '这是第二段。',
+  '',
+  '1. 有序列表',
+  '2. 第二项',
+  '',
+  '- 无序列表',
+  '  - 嵌套列表',
+  '',
+  '> 块引用',
+  '',
+  '---',
+  '',
+  '行内代码：`if (x < 2) x++`',
+  '',
+  '```js',
+  'const value = 42;',
+  '```',
+  '',
+  '| 项目 | 数值 |',
+  '| --- | --- |',
+  '| 电容 | 10 μF |',
+  '',
+  String.raw`$E=\frac{1}{2}CU^2$`,
+  '',
+  String.raw`$$\int_0^1 x^2\,dx$$`,
+  '',
+  String.raw`\(F=ma\)`,
+  '',
+  String.raw`\[\frac{di_L}{dt}=\frac{V_L}{L}\]`
+].join('\n');
+
+export const markdownLinkProbe = '[QQ 开放平台机器人文档](https://bot.q.qq.com/wiki/)';
