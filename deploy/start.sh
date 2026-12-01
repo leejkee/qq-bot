@@ -2,9 +2,13 @@
 set -eu
 case "${1:-restart}" in
   restart)
-    project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-    if [ ! -e "$project_dir/init.config" ] && [ ! -L "$project_dir/init.config" ]; then
-      cp -n -- "$project_dir/init.config.example" "$project_dir/init.config"
+    release_dir=$(systemctl show --property=WorkingDirectory --value qq-bot.service)
+    case "$release_dir" in
+      /*) ;;
+      *) echo "无法确定 qq-bot.service 的生产工作目录" >&2; exit 1 ;;
+    esac
+    if [ ! -e "$release_dir/init.config" ] && [ ! -L "$release_dir/init.config" ]; then
+      cp -n -- "$release_dir/init.config.example" "$release_dir/init.config"
     fi
     exec sudo -n systemctl restart qq-bot
     ;;

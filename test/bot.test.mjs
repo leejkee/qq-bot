@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {createPrivateKey, sign, verify, createPublicKey} from 'node:crypto';
 import {setImmediate as nextTurn} from 'node:timers/promises';
 import {spawnSync} from 'node:child_process';
-import {copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {delimiter, join, resolve} from 'node:path';
 import {readConfig, readStartupConfig} from '../src/config.ts';
 import {createGroupBot} from '../src/groups.ts';
 import {GroupReplyQueue} from '../src/group-reply-queue.ts';
@@ -84,6 +84,43 @@ test('startup copies the example only when the local config is missing', t => {
   assert.equal(readStartupConfig(production, directory).window.messages, 7);
   writeFileSync(local, 'CONTEXT_MAX_MESSAGES=invalid\n');
   assert.throws(() => readStartupConfig(production, directory), /CONTEXT_MAX_MESSAGES/);
+});
+
+test('release preparation uses the unit working directory when invoked from a debug checkout', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'qq-bot-release-config-'));
+  t.after(() => rmSync(directory, {recursive: true, force: true}));
+  const debugDir = join(directory, 'debug');
+  const releaseDir = join(directory, 'release');
+  const bin = join(directory, 'bin');
+  for (const dir of [debugDir, releaseDir, bin]) mkdirSync(dir);
+  const debugConfig = join(debugDir, 'init.config');
+  const releaseConfig = join(releaseDir, 'init.config');
+  writeFileSync(join(debugDir, 'init.config.example'), 'CONTEXT_MAX_MESSAGES=17\n');
+  writeFileSync(join(releaseDir, 'init.config.example'), 'CONTEXT_MAX_MESSAGES=27\n');
+  writeFileSync(join(bin, 'systemctl'),
+    '#!/bin/sh\ntest "$*" = "show --property=WorkingDirectory --value qq-bot.service" || exit 1\nprintf "%s\\n" "$QQBOT_TEST_RELEASE_DIR"\n',
+    {mode: 0o700});
+  writeFileSync(join(bin, 'sudo'), '#!/bin/sh\ntest "$*" = "-n systemctl restart qq-bot"\n', {mode: 0o700});
+  const restart = resolve('deploy/start.sh');
+  const run = workDir => spawnSync('sh', [restart, 'restart'], {
+    cwd: debugDir, env: {...process.env, PATH: bin + delimiter + process.env.PATH, QQBOT_TEST_RELEASE_DIR: workDir},
+    encoding: 'utf8'
+  });
+
+  assert.equal(run('').status, 1);
+  assert.equal(existsSync(debugConfig), false);
+  const started = run(releaseDir);
+  assert.equal(started.status, 0, started.stderr);
+  assert.equal(existsSync(debugConfig), false);
+  assert.equal(readStartupConfig({...env, NODE_ENV: 'production'}, releaseDir).window.messages, 27);
+
+  const debug = readStartupConfig({...env, NODE_ENV: 'development'}, debugDir);
+  assert.equal(debug.window.messages, 17);
+  const custom = 'CONTEXT_MAX_MESSAGES=7\n';
+  writeFileSync(releaseConfig, custom);
+  assert.equal(run(releaseDir).status, 0);
+  assert.equal(readFileSync(releaseConfig, 'utf8'), custom);
+  assert.equal(readFileSync(debugConfig, 'utf8'), 'CONTEXT_MAX_MESSAGES=17\n');
 });
 
 test('a configured prompt file becomes a system message before the current question', async t => {

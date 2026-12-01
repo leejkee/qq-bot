@@ -164,7 +164,7 @@ bash deploy/start.sh logs
 bash deploy/start.sh restart
 ```
 
-脚本会在重启前复制缺失的 `init.config`，然后通过 `sudo -n` 非交互调用 systemd。如果 sudo 需要密码或命令未被授权，应停止操作并报告。
+脚本读取 systemd 单元的 `WorkingDirectory`，在该目录预置缺失的 `init.config`，然后通过 `sudo -n` 非交互调用 systemd。如果 sudo 需要密码或命令未被授权，应停止操作并报告。
 
 ### 6.2 重载配置
 
