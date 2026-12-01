@@ -23,21 +23,11 @@ pnpm build
 
 模型回答默认以 QQ 原生 Markdown 发送。遇到 QQ 明确返回 Markdown 格式或授权错误时，机器人用同一个被动回复关联降级发送一次。可在 `init.config` 设置 `QQBOT_REPLY_FORMAT=text`，然后重启。Android 和 Windows 的实测样例、日志及记录表见 [QQ Markdown 客户端验收](docs/qq-markdown-validation.md)。
 
-## 在 QQ 群按需取新闻
+## QQ 群新闻指令测试
 
-先在同一台服务器启动 `newsbrief serve 8080`，确认已有发布的主题和成稿。用 `curl http://127.0.0.1:8080/v1/topics` 查主题 ID，再将以下配置写到 QQ Bot 的 `init.config` 并重启机器人。
+在 QQ 开放平台的「高级设置 → 菜单与指令 → 群聊场景」启用 `/sgn`。部署后，从 QQ 群的指令面板发送 `/sgn`，机器人应在群内固定回复纯文本 `no news`。默认配置即可测试。若申请其他命令，在 `init.config` 设置 `NEWSBRIEF_COMMAND` 并重启。
 
-```dotenv
-NEWSBRIEF_TOPIC_ID=填入新闻服务返回的主题ID
-NEWSBRIEF_COMMAND=sgn
-NEWSBRIEF_BASE_URL=http://127.0.0.1:8080
-```
-
-在 QQ 开放平台的「高级设置 → 菜单与指令 → 群聊场景」启用 `/sgn`，与默认的 `NEWSBRIEF_COMMAND=sgn` 对应。若申请其他命令，填写对应的命令名。机器人可处理由平台投递的精确命令文本，包括群 @ 事件，以及已启用全量群事件时单独发送的命令。实际指令面板的投递形式以真群测试为准。
-
-命令只读取指定主题的最新一期，使用当前群消息做被动回复。优先使用现有 Markdown 设置，明确被 QQ 拒绝该格式时沿用纯文本降级。较长简报最多发四段。调用超时、没有成稿和主题不存在时回复相应提示。新闻取稿不调用问答模型或触发新闻采集。若 QQ 拒绝包含来源链接的消息，请检查开放平台的「消息 URL 配置」是否允许该来源域名。
-
-测试时先确认 `GET /v1/topics/{id}/issues/latest` 返回成稿，再用指令面板发一次。日志中的 `qq_news_requested` 表示识别到命令，`qq_news_replied` 表示 QQ 接受了回复。省略 `NEWSBRIEF_TOPIC_ID` 时该功能关闭。
+日志中的 `qq_news_requested` 表示机器人识别到命令，`qq_news_replied` 表示 QQ 接受了回复。
 
 [QQ 开放平台指令配置](https://github.com/tencent-connect/bot-docs/blob/main/docs/README.md#912-指令配置)
 
