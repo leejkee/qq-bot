@@ -23,6 +23,24 @@ pnpm build
 
 模型回答默认以 QQ 原生 Markdown 发送。遇到 QQ 明确返回 Markdown 格式或授权错误时，机器人用同一个被动回复关联降级发送一次。可在 `init.config` 设置 `QQBOT_REPLY_FORMAT=text`，然后重启。Android 和 Windows 的实测样例、日志及记录表见 [QQ Markdown 客户端验收](docs/qq-markdown-validation.md)。
 
+## 在 QQ 群按需取新闻
+
+先在同一台服务器启动 `newsbrief serve 8080`，确认已有发布的主题和成稿。用 `curl http://127.0.0.1:8080/v1/topics` 查主题 ID，再将以下配置写到 QQ Bot 的 `init.config` 并重启机器人。
+
+```dotenv
+NEWSBRIEF_TOPIC_ID=填入新闻服务返回的主题ID
+NEWSBRIEF_COMMAND=news
+NEWSBRIEF_BASE_URL=http://127.0.0.1:8080
+```
+
+在 QQ 开放平台的「功能配置 → 指令配置」添加群聊命令，命令名与 `NEWSBRIEF_COMMAND` 一致。例如申请 `news`，群内使用 `/news`。若选择 `新闻`，配置同名并用 `/新闻`。机器人可处理由平台投递的精确命令文本，包括群 @ 事件，以及已启用全量群事件时单独发送的命令。实际指令面板的投递形式以真群测试为准。
+
+命令只读取指定主题的最新一期，使用当前群消息做被动回复。优先使用现有 Markdown 设置，明确被 QQ 拒绝该格式时沿用纯文本降级。较长简报最多发四段。调用超时、没有成稿和主题不存在时回复相应提示。新闻取稿不调用问答模型或触发新闻采集。若 QQ 拒绝包含来源链接的消息，请检查开放平台的「消息 URL 配置」是否允许该来源域名。
+
+测试时先确认 `GET /v1/topics/{id}/issues/latest` 返回成稿，再用指令面板发一次。日志中的 `qq_news_requested` 表示识别到命令，`qq_news_replied` 表示 QQ 接受了回复。省略 `NEWSBRIEF_TOPIC_ID` 时该功能关闭。
+
+[QQ 开放平台指令配置](https://github.com/tencent-connect/bot-docs/blob/main/docs/README.md#912-指令配置)
+
 ## 部署到 Debian VPS
 
 生产由 systemd 从 `/etc/qq-bot/.env` 注入配置，以 `qq-bot-runtime` 运行。部署用户在 `/opt/qq-bot` 安装依赖并构建。管理员完成首次初始化后，执行 `bash deploy/start.sh` 即可启动或重启已构建版本。脚本会在 systemd 单元指定的工作目录预置缺失的 `init.config`。

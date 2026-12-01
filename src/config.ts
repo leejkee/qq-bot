@@ -3,6 +3,7 @@ import {copyFileSync, linkSync, mkdtempSync, readFileSync, rmSync} from 'node:fs
 import {parseEnv} from 'node:util';
 import {isDeepSeekChatEndpoint} from './llm.js';
 import type {ReplyFormat} from './qq-reply-format.js';
+import type {NewsConfig} from './newsbrief.js';
 
 const keys = ['BOT_APPID', 'BOT_SECRET', 'BOT_SANDBOX', 'LLM_CHAT_URL', 'LLM_API_KEY', 'LLM_MODEL'] as const;
 
@@ -43,6 +44,19 @@ export function readStartupConfig(environment: NodeJS.ProcessEnv, projectDir = p
     settings[key] = environment[key];
   }
   return readConfig({...settings, NODE_ENV: environment.NODE_ENV});
+}
+
+function readNewsConfig(env: NodeJS.ProcessEnv): NewsConfig | undefined {
+  const topicId=env.NEWSBRIEF_TOPIC_ID?.trim();
+  if (!topicId) return;
+  if (!/^[a-f0-9]{64}$/.test(topicId)) throw new Error('NEWSBRIEF_TOPIC_ID 需要 64 位十六进制主题 ID');
+  const url=URL.parse(env.NEWSBRIEF_BASE_URL?.trim() ?? 'http://127.0.0.1:8080');
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
+    throw new Error('NEWSBRIEF_BASE_URL 需要有效的 HTTP 或 HTTPS 服务地址');
+  const command=env.NEWSBRIEF_COMMAND?.trim().replace(/^\//, '') ?? 'news';
+  if (!/^[\p{L}\p{N}_-]{1,16}$/u.test(command))
+    throw new Error('NEWSBRIEF_COMMAND 需要单个命令名，例如 news 或 新闻');
+  return {baseUrl:url.href,topicId,command:'/'+command};
 }
 
 export function readConfig(env: NodeJS.ProcessEnv) {
@@ -93,7 +107,7 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     if (!systemPrompt) throw new Error('LLM_SYSTEM_PROMPT_FILE 指定的文件为空');
   }
   return {
-    configDir, replyFormat: replyFormat as ReplyFormat,
+    configDir, news: readNewsConfig(env), replyFormat: replyFormat as ReplyFormat,
     window: {messages: integer('CONTEXT_MAX_MESSAGES', 30, 2000), minutes: integer('CONTEXT_WINDOW_MINUTES', 10, 1440),
       tokens: integer('CONTEXT_HISTORY_TOKENS', 1500, 100000)},
     store: {messages: integer('GROUP_STORE_MAX_MESSAGES', 200, 2000), minutes: integer('GROUP_STORE_TTL_MINUTES', 60, 1440)},

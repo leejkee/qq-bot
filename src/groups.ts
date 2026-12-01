@@ -4,11 +4,12 @@ import type { GroupConversation } from './conversation.js';
 import { GroupMessageStore, type GroupSnapshot } from './group-messages.js';
 import { GroupReplyQueue } from './group-reply-queue.js';
 import { readQuestionImageUrls } from './qq-images.js';
+import { latestNews, newsMessages } from './newsbrief.js';
 import { groupReplyBody, isMarkdownRejection, MarkdownRejected, markdownToText, type ReplyFormat } from './qq-reply-format.js';
 import { markdownBasicProbe, markdownLinkProbe, markdownProbe } from './qq-markdown-probe.js';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 
-type GroupQuestionEvent = GroupMessageEvent & {questionImages?: readonly string[] | null};
+type GroupQuestionEvent = GroupMessageEvent & {questionImages?: readonly string[] | null; newsRequest?: boolean};
 
 function readIsYou(mention: unknown): boolean | null {
   if (mention && typeof mention === 'object' && 'is_you' in mention && typeof mention.is_you === 'boolean') {
@@ -31,6 +32,7 @@ function readAttachmentPlaceholder(attachment: unknown) {
 export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
   private probeKey?: Buffer;
   imageInput = false;
+  newsCommand?: string;
   enableEventProbe() {
     this.probeKey = randomBytes(32);
   }
@@ -67,7 +69,14 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
     if (typeof group !== 'string' || !group || typeof data.id !== 'string' || !data.id) return;
     const senderId = author.member_openid || author.id;
     if (typeof senderId !== 'string' || !senderId) return;
-    const content = typeof data.content === 'string' ? data.content.replace(/<@!?[^<>\s]+>/g, '').trim() : '';
+    const rawContent = typeof data.content === 'string' ? data.content.trim() : '';
+    const content = rawContent.replace(/<@!?[^<>\s]+>/g, '').trim();
+    if (this.newsCommand && (mentionsBot ? content : rawContent) === this.newsCommand) {
+      super.dispatchEvent(type, {...packet, d: {
+        id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: [], newsRequest: true
+      }});
+      return;
+    }
     const attachments: unknown[] = Array.isArray(data.attachments) ? data.attachments : [];
     const historyContent = [content, ...attachments.map(readAttachmentPlaceholder)].filter(Boolean).join(' ');
     if (!historyContent) return;
@@ -104,7 +113,7 @@ function replyErrorCode(error: unknown) {
 }
 
 export function createGroupBot(
-  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
+  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'news'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
   answer: GroupConversation
 ) {
   const bot = new GroupBot({
@@ -113,6 +122,7 @@ export function createGroupBot(
     logLevel: 'off'
   }, new GroupMessageStore(config.store?.messages, config.store && config.store.minutes * 60_000));
   bot.imageInput = config.imageInput ?? false;
+  bot.newsCommand = config.news?.command;
   if (config.eventProbe || config.consoleProbe) bot.enableEventProbe();
   if (config.consoleProbe) {
     bot.receiver.on('packet', (packet: DataPacket) => {
@@ -174,7 +184,6 @@ export function createGroupBot(
         elapsed_ms: Date.now() - since, ...details
       }));
     };
-    logStage('group_at_received', started, {question_bytes: Buffer.byteLength(question)});
     const reply = async (content: string, sequence: number, format: ReplyFormat = 'text') => {
       const body = groupReplyBody(content, format, event.message_id, sequence);
       logStage('qq_reply_sending', started, {
@@ -188,6 +197,41 @@ export function createGroupBot(
       if (typeof code === 'number' && code !== 0) throw new Error(`QQ reply failed with code(${code})`);
       return response;
     };
+    const replyFormatted = async (content: string, sequence: number, format: ReplyFormat) => {
+      try {
+        const receipt=await reply(format==='text' ? markdownToText(content) : content,sequence,format);
+        return {receipt,format};
+      } catch (error) {
+        if (format!=='markdown' || !(error instanceof MarkdownRejected)) throw error;
+        logStage('qq_markdown_fallback',started,{qq_code:error.code});
+        const receipt=await reply(markdownToText(content),sequence,'text');
+        return {receipt,format:'text' as const};
+      }
+    };
+    if (event.newsRequest && config.news) {
+      logStage('qq_news_requested',started);
+      const result=await latestNews(config.news);
+      try {
+        if (result.kind==='issue') {
+          let format=config.replyFormat ?? 'markdown';
+          let sequence=1;
+          for (const message of newsMessages(result)) {
+            ({format}=await replyFormatted(message,sequence++,format));
+          }
+          logStage('qq_news_replied',started,{issue_no:result.issueNo,parts:sequence-1});
+        } else {
+          logStage('newsbrief_unavailable',started,{reason:result.kind,status:result.status});
+          const text=result.kind==='empty' ? '这个主题还没有发布简报。'
+            : result.kind==='missing_topic' ? '新闻主题配置有误，请联系管理员。'
+            : '暂时无法读取新闻，请稍后再试。';
+          await reply(text,1);
+        }
+      } catch (error) {
+        logStage('qq_news_reply_failed',started,{qq_code:replyErrorCode(error)});
+      }
+      return;
+    }
+    logStage('group_at_received', started, {question_bytes: Buffer.byteLength(question)});
     if (config.consoleProbe && /^QQMD-[0-3]$/.test(question)) {
       const format = question === 'QQMD-2' ? 'text' : 'markdown';
       const fixture = question === 'QQMD-0' ? markdownBasicProbe : question === 'QQMD-3' ? markdownLinkProbe : markdownProbe;
@@ -225,15 +269,7 @@ export function createGroupBot(
     const sending = Date.now();
     try {
       const format = result.ok ? config.replyFormat ?? 'markdown' : 'text';
-      let receipt;
-      try {
-        const content = result.ok && format === 'text' ? markdownToText(text) : text;
-        receipt = await reply(content, 2, format);
-      } catch (error) {
-        if (format !== 'markdown' || !(error instanceof MarkdownRejected)) throw error;
-        logStage('qq_markdown_fallback', sending, {qq_code: error.code});
-        receipt = await reply(markdownToText(text), 2);
-      }
+      const {receipt}=await replyFormatted(text,2,format);
       const id = typeof receipt.data?.id === 'string' && receipt.data.id ? receipt.data.id : undefined;
       if (result.ok) {
         bot.groupMessages.record({
@@ -256,7 +292,7 @@ export function createGroupBot(
     if (!question || bot.groupMessages.hasTriggered(event.group_id, event.message_id)) return;
     if ((event.questionImages === null || event.questionImages?.length) &&
         !question.replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\s\u200D\uFE0F]/gu, '')) return;
-    const snapshot = bot.groupMessages.snapshot(event.group_id);
+    const snapshot = event.newsRequest ? [] : bot.groupMessages.snapshot(event.group_id);
     const reply = queue.enqueue(event.group_id, () => handleMessage(event, question, snapshot));
     if (!reply) {
       console.info(JSON.stringify({timestamp: new Date().toISOString(), stage: 'qq_reply_queue_full'}));
