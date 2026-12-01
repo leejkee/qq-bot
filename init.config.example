@@ -22,5 +22,7 @@ CONTEXT_HISTORY_TOKENS=1500
 GROUP_STORE_MAX_MESSAGES=200
 GROUP_STORE_TTL_MINUTES=60
 
-# 群新闻测试命令，默认 /sgn，固定回复 no news
+# 群新闻指令，默认 /sgn。未填主题 ID 时回复 no news。
 # NEWSBRIEF_COMMAND=sgn
+# NEWSBRIEF_TOPIC_ID=填入 Steam 游戏折扣主题的 64 位 topic_id
+# NEWSBRIEF_BASE_URL=http://127.0.0.1:8080

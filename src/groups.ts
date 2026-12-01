@@ -3,6 +3,7 @@ import type { Config } from './config.js';
 import type { GroupConversation } from './conversation.js';
 import { GroupMessageStore, type GroupSnapshot } from './group-messages.js';
 import { GroupReplyQueue } from './group-reply-queue.js';
+import { latestNews, newsMessages } from './newsbrief.js';
 import { readQuestionImageUrls } from './qq-images.js';
 import { groupReplyBody, isMarkdownRejection, MarkdownRejected, markdownToText, type ReplyFormat } from './qq-reply-format.js';
 import { markdownBasicProbe, markdownLinkProbe, markdownProbe } from './qq-markdown-probe.js';
@@ -112,7 +113,7 @@ function replyErrorCode(error: unknown) {
 }
 
 export function createGroupBot(
-  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'newsCommand'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
+  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'newsCommand' | 'newsbrief'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
   answer: GroupConversation
 ) {
   const bot = new GroupBot({
@@ -196,11 +197,41 @@ export function createGroupBot(
       if (typeof code === 'number' && code !== 0) throw new Error(`QQ reply failed with code(${code})`);
       return response;
     };
+    const replyFormatted = async (text: string, sequence: number, format: ReplyFormat, since: number) => {
+      try {
+        const receipt = await reply(format === 'text' ? markdownToText(text) : text, sequence, format);
+        return {receipt, format};
+      } catch (error) {
+        if (format !== 'markdown' || !(error instanceof MarkdownRejected)) throw error;
+        logStage('qq_markdown_fallback', since, {qq_code: error.code});
+        const receipt = await reply(markdownToText(text), sequence);
+        return {receipt, format: 'text' as const};
+      }
+    };
     if (event.newsRequest) {
       logStage('qq_news_requested', started);
       try {
-        await reply('no news', 1);
-        logStage('qq_news_replied', started);
+        if (!config.newsbrief) {
+          await reply('no news', 1);
+          logStage('qq_news_replied', started, {result: 'unconfigured'});
+          return;
+        }
+        const result = await latestNews(config.newsbrief);
+        if (result.kind !== 'issue') {
+          logStage('newsbrief_read_result', started, {result: result.kind, http_status: result.status});
+          const message = result.kind === 'empty' ? '这个主题还没有发布简报。'
+            : result.kind === 'missing_topic' ? '新闻主题配置有误，请联系管理员。'
+            : '暂时无法读取新闻，请稍后再试。';
+          await reply(message, 1);
+          logStage('qq_news_replied', started, {result: result.kind});
+          return;
+        }
+        let format = config.replyFormat ?? 'markdown';
+        const messages = newsMessages(result);
+        for (const [index, message] of messages.entries()) {
+          ({format} = await replyFormatted(message, index + 1, format, started));
+        }
+        logStage('qq_news_replied', started, {issue_no: result.issueNo, parts: messages.length});
       } catch (error) {
         logStage('qq_news_reply_failed', started, {qq_code: replyErrorCode(error)});
       }
@@ -243,16 +274,9 @@ export function createGroupBot(
     }
     const sending = Date.now();
     try {
-      const format = result.ok ? config.replyFormat ?? 'markdown' : 'text';
-      let receipt;
-      try {
-        const content = result.ok && format === 'text' ? markdownToText(text) : text;
-        receipt = await reply(content, 2, format);
-      } catch (error) {
-        if (format !== 'markdown' || !(error instanceof MarkdownRejected)) throw error;
-        logStage('qq_markdown_fallback', sending, {qq_code: error.code});
-        receipt = await reply(markdownToText(text), 2);
-      }
+      const receipt = result.ok
+        ? (await replyFormatted(text, 2, config.replyFormat ?? 'markdown', sending)).receipt
+        : await reply(text, 2);
       const id = typeof receipt.data?.id === 'string' && receipt.data.id ? receipt.data.id : undefined;
       if (result.ok) {
         bot.groupMessages.record({

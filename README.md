@@ -23,11 +23,17 @@ pnpm build
 
 模型回答默认以 QQ 原生 Markdown 发送。遇到 QQ 明确返回 Markdown 格式或授权错误时，机器人用同一个被动回复关联降级发送一次。可在 `init.config` 设置 `QQBOT_REPLY_FORMAT=text`，然后重启。Android 和 Windows 的实测样例、日志及记录表见 [QQ Markdown 客户端验收](docs/qq-markdown-validation.md)。
 
-## QQ 群新闻指令测试
+## QQ 群新闻指令
 
-在 QQ 开放平台的「高级设置 → 菜单与指令 → 群聊场景」启用 `/sgn`。部署后，从 QQ 群的指令面板发送 `/sgn`，机器人应在群内固定回复纯文本 `no news`。默认配置即可测试。若申请其他命令，在 `init.config` 设置 `NEWSBRIEF_COMMAND` 并重启。
+在 QQ 开放平台的「高级设置 → 菜单与指令 → 群聊场景」启用 `/sgn`。在同一台服务器启动 `newsbrief-api.service`，执行 `curl -fsS http://127.0.0.1:8080/v1/topics` 找到 Steam 游戏折扣主题的 `topic_id`。在 QQ Bot 的 `init.config` 中添加：
 
-日志中的 `qq_news_requested` 表示机器人识别到命令，`qq_news_replied` 表示 QQ 接受了回复。
+```dotenv
+NEWSBRIEF_TOPIC_ID=填入返回的64位主题ID
+```
+
+重启 QQ Bot，从群聊指令面板发送 `/sgn`。机器人读取该主题最新一期，并按 `QQBOT_REPLY_FORMAT` 回复。新闻较长时最多发四段。省略主题 ID 时仍回复 `no news`。如果取稿服务地址或 QQ 指令有变化，可在 `init.config` 中修改 `NEWSBRIEF_BASE_URL`（默认 `http://127.0.0.1:8080`）和 `NEWSBRIEF_COMMAND`（默认 `sgn`）。
+
+用 `curl -i http://127.0.0.1:8080/v1/topics/<topic_id>/issues/latest` 查看成稿，把 `<topic_id>` 换成实际值。响应中的 `no_issue` 表示该主题还没有成稿。日志中的 `qq_news_requested` 表示识别到命令，`qq_news_replied` 的 `issue_no` 表示 QQ 接受了该期回复。若 QQ 拒绝含原文链接的消息，可核对开放平台的「消息 URL 配置」。
 
 [QQ 开放平台指令配置](https://github.com/tencent-connect/bot-docs/blob/main/docs/README.md#912-指令配置)
 
