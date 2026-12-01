@@ -53,8 +53,8 @@ SSH 连接信息由本地 SSH Config 管理。
 
 1. 确认 deploy-agent 已存在，Debian 使用 systemd，`/usr/bin/node` 为 22 或以上版本，部署账号能使用 pnpm 10.25.0。
 2. 在管理员控制的目录审核同一版本的 `deploy/install.sh` 和 `deploy/qq-bot.service`，再执行 `sudo bash deploy/install.sh`。脚本初始化运行用户、目录和权限，安装并启用服务。已有单元内容不同时脚本退出，交由管理员核对。
-3. 管理员自行准备 root 持有、模式 0600 的 `/etc/qq-bot/.env`。仅填写 `.env.example` 中的六个 QQ 和模型连接变量。普通设置从 `/opt/qq-bot/init.config` 读取，升级时将旧环境文件中的自定义普通设置迁入该文件。生产配置、数据、日志目录分别默认为 `/etc/qq-bot`、`/var/lib/qq-bot`、`/var/log/qq-bot`。省略 NODE_ENV，由服务模板设置 production。Agent 不接触原配置或密钥。
-4. 将项目检出到 /opt/qq-bot，确保 deploy-agent 可更新，运行用户可读取和遍历构建产物与依赖。首次切换前由管理员确认旧实例已退出，随后按以下流程构建并启动。
+3. 管理员自行准备 root 持有、模式 0600 的 `/etc/qq-bot/.env`。仅填写 `.env.example` 中的六个 QQ 和模型连接变量。普通设置从 `/opt/qq-bot/init.config` 读取。升级时保留该文件的自定义值，并把旧环境文件中的普通设置迁入该文件。生产配置、数据、日志目录分别默认为 `/etc/qq-bot`、`/var/lib/qq-bot`、`/var/log/qq-bot`。省略 NODE_ENV，由服务模板设置 production。Agent 不接触原配置或密钥。
+4. 将项目检出到 /opt/qq-bot，确保 deploy-agent 可更新，运行用户可读取和遍历构建产物与依赖。首次切换前由管理员确认旧实例已退出，随后按以下流程构建并启动。systemd 将应用目录设为只读。首次启动请由部署账号执行 `bash deploy/start.sh restart`，脚本会预置缺失的 `init.config`。以可写目录直接启动时，程序会按需从模板创建该文件。
 
 ## 4. 部署前检查
 
@@ -105,6 +105,34 @@ git pull --ff-only origin main
 
 如采用文件上传方式部署，应仅上传明确指定的源码或构建产物，不得覆盖运行时数据、日志或生产配置。
 
+### 首次迁移 init.config
+
+旧版本将 `init.config` 纳入 Git 跟踪。迁移提交删除该路径的跟踪记录。如果生产文件已修改，Git 会拒绝直接拉取。首次升级由管理员先备份，快进后把原配置放回。后续 Git 拉取可照常进行。`git pull` 的目标必须已合入迁移提交，且本地应位于 `main`，暂存区为空。先检查工作树的其他改动，再执行以下命令。
+
+```bash
+(
+  set -eu
+  cd /opt/qq-bot
+  test "$(git branch --show-current)" = main
+  git diff --cached --quiet
+  git ls-files --error-unmatch init.config >/dev/null
+  git fetch origin main
+  git cat-file -e origin/main:init.config.example
+  if git cat-file -e origin/main:init.config 2>/dev/null; then
+    echo '目标分支尚在跟踪 init.config，停止迁移。' >&2
+    exit 1
+  fi
+  backup_dir=$(mktemp -d "$HOME/qq-bot-config.XXXXXX")
+  cp -p -- init.config "$backup_dir/init.config"
+  printf '配置备份：%s\n' "$backup_dir/init.config"
+  trap 'cp -p -- "$backup_dir/init.config" init.config' EXIT
+  git restore --source=HEAD --worktree -- init.config
+  git merge --ff-only origin/main
+)
+```
+
+命令退出时会将原文件放回，备份也留在主目录下。成功后执行 `git status --short` 检查工作树，再继续构建与重启。新安装的检出可直接用模板初始化。
+
 ### 5.2 安装依赖与构建
 
 在项目目录逐项执行，任一命令失败即停止部署并保留诊断信息。
@@ -130,13 +158,13 @@ bash deploy/start.sh logs
 
 ### 6.1 重启服务
 
-代码或构建产物更新后执行：
+代码或构建产物更新后在项目目录执行：
 
 ```bash
-sudo -n systemctl restart qq-bot
+bash deploy/start.sh restart
 ```
 
-`-n` 表示非交互模式。如果 sudo 需要密码或命令未被授权，应停止操作并报告。
+脚本会在重启前复制缺失的 `init.config`，然后通过 `sudo -n` 非交互调用 systemd。如果 sudo 需要密码或命令未被授权，应停止操作并报告。
 
 ### 6.2 重载配置
 

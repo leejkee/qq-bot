@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createPrivateKey, sign, verify, createPublicKey} from 'node:crypto';
 import {setImmediate as nextTurn} from 'node:timers/promises';
 import {spawnSync} from 'node:child_process';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {readConfig, readStartupConfig} from '../src/config.ts';
@@ -63,9 +63,27 @@ test('config validation and restart with a changed model', () => {
   assert.equal(readConfig(visionEnv).llm.imageInput, true);
 });
 
-test('the checked-in init.config works with the production startup environment', () => {
-  const release = readStartupConfig({...visionEnv, NODE_ENV: 'production'});
+test('startup copies the example only when the local config is missing', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'qq-bot-init-config-'));
+  t.after(() => rmSync(directory, {recursive: true, force: true}));
+  const local = join(directory, 'init.config');
+  const example = join(directory, 'init.config.example');
+  const production = {...visionEnv, NODE_ENV: 'production'};
+  assert.throws(() => readStartupConfig(production, directory), /init.config.example/);
+  copyFileSync('init.config.example', example);
+  const release = readStartupConfig(production, directory);
   assert.equal(release.configDir, resolve('/etc/qq-bot'));
+  assert.deepEqual(readFileSync(local), readFileSync(example));
+
+  const customized = 'CONTEXT_MAX_MESSAGES=7\n';
+  writeFileSync(local, customized);
+  writeFileSync(example, 'CONTEXT_MAX_MESSAGES=999\n');
+  assert.equal(readStartupConfig(production, directory).window.messages, 7);
+  assert.equal(readFileSync(local, 'utf8'), customized);
+  rmSync(example);
+  assert.equal(readStartupConfig(production, directory).window.messages, 7);
+  writeFileSync(local, 'CONTEXT_MAX_MESSAGES=invalid\n');
+  assert.throws(() => readStartupConfig(production, directory), /CONTEXT_MAX_MESSAGES/);
 });
 
 test('a configured prompt file becomes a system message before the current question', async t => {

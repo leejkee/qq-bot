@@ -1,18 +1,43 @@
-import {isAbsolute, resolve} from 'node:path';
-import {readFileSync} from 'node:fs';
+import {isAbsolute, join, resolve} from 'node:path';
+import {copyFileSync, linkSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {parseEnv} from 'node:util';
 import {isDeepSeekChatEndpoint} from './llm.js';
 import type {ReplyFormat} from './qq-reply-format.js';
 
 const keys = ['BOT_APPID', 'BOT_SECRET', 'BOT_SANDBOX', 'LLM_CHAT_URL', 'LLM_API_KEY', 'LLM_MODEL'] as const;
 
-export function readStartupConfig(environment: NodeJS.ProcessEnv) {
-  let settings: Record<string, string | undefined>;
+function readInitConfig(projectDir: string) {
+  const destination = join(projectDir, 'init.config');
   try {
-    settings = parseEnv(readFileSync('init.config', 'utf8'));
-  } catch {
-    throw new Error('无法加载项目目录中的 init.config');
+    return readFileSync(destination, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new Error('无法读取项目目录中的 init.config', {cause: error});
+    }
   }
+
+  try {
+    const staging = mkdtempSync(join(projectDir, '.init-config-'));
+    try {
+      const copy = join(staging, 'init.config');
+      copyFileSync(join(projectDir, 'init.config.example'), copy);
+      // Publish a complete copy without replacing a file created by another startup.
+      try {
+        linkSync(copy, destination);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
+    } finally {
+      rmSync(staging, {recursive: true, force: true});
+    }
+    return readFileSync(destination, 'utf8');
+  } catch (error) {
+    throw new Error('无法从 init.config.example 创建或读取 init.config', {cause: error});
+  }
+}
+
+export function readStartupConfig(environment: NodeJS.ProcessEnv, projectDir = process.cwd()) {
+  const settings: Record<string, string | undefined> = parseEnv(readInitConfig(projectDir));
   for (const key of keys) {
     if (Object.hasOwn(settings, key)) throw new Error(key + ' 应配置在 .env 中');
     settings[key] = environment[key];

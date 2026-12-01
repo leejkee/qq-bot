@@ -5,3 +5,5 @@ dist/
 .env.*
 !.env.example
 AGENTS.md
+
+/init.config
