@@ -53,9 +53,9 @@ function readNewsConfig(env: NodeJS.ProcessEnv): NewsConfig | undefined {
   const url=URL.parse(env.NEWSBRIEF_BASE_URL?.trim() ?? 'http://127.0.0.1:8080');
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
     throw new Error('NEWSBRIEF_BASE_URL 需要有效的 HTTP 或 HTTPS 服务地址');
-  const command=env.NEWSBRIEF_COMMAND?.trim().replace(/^\//, '') ?? 'news';
+  const command=env.NEWSBRIEF_COMMAND?.trim().replace(/^\//, '') ?? 'sgn';
   if (!/^[\p{L}\p{N}_-]{1,16}$/u.test(command))
-    throw new Error('NEWSBRIEF_COMMAND 需要单个命令名，例如 news 或 新闻');
+    throw new Error('NEWSBRIEF_COMMAND 需要单个命令名，例如 sgn 或 新闻');
   return {baseUrl:url.href,topicId,command:'/'+command};
 }
 

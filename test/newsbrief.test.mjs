@@ -13,6 +13,8 @@ const issue={topic_id:topic,issue_no:3,generated_on:'2026-12-01',body_md:'- **Ga
 
 test('news configuration is opt-in and HTTP outcomes are kept distinct', async () => {
   assert.equal(readConfig(env).news,undefined);
+  assert.equal(readConfig({...env,NEWSBRIEF_TOPIC_ID:topic}).news.command,'/sgn');
+  assert.equal(readConfig({...env,NEWSBRIEF_TOPIC_ID:topic,NEWSBRIEF_COMMAND:'news'}).news.command,'/news');
   const config=readConfig({...env,NEWSBRIEF_TOPIC_ID:topic,NEWSBRIEF_COMMAND:'新闻'}).news;
   assert.deepEqual(config,{baseUrl:'http://127.0.0.1:8080/',topicId:topic,command:'/新闻'});
   for (const [key,value] of [['NEWSBRIEF_TOPIC_ID','../other'],['NEWSBRIEF_BASE_URL','file:///etc/'],
@@ -82,13 +84,13 @@ test('signed group news commands read the published brief and use the original Q
     await reply.text();
     assert.equal(reply.status,valid ? 200 : 401);
   }
-  await post('bad','/news','GROUP_AT_MESSAGE_CREATE',false);
-  await post('private','/news','C2C_MESSAGE_CREATE');
-  await post('other-mention','<@!other> /news');
-  await post('prefix','/news extra');
+  await post('bad','/sgn','GROUP_AT_MESSAGE_CREATE',false);
+  await post('private','/sgn','C2C_MESSAGE_CREATE');
+  await post('other-mention','<@!other> /sgn');
+  await post('prefix','/sgn extra');
   assert.equal(requests.length,0);
-  await post('one','/news');
-  await post('one','<@!self> /news','GROUP_AT_MESSAGE_CREATE');
+  await post('one','/sgn');
+  await post('one','<@!self> /sgn','GROUP_AT_MESSAGE_CREATE');
   await Promise.all(bot.pendingReplies);
   assert.deepEqual(sent[0],['/v2/groups/group/messages',{
     msg_id:'one',msg_seq:1,msg_type:2,markdown:{content:'## 新闻简报 · 第 3 期（2026-12-01）\n\n'+issue.body_md}
@@ -99,7 +101,7 @@ test('signed group news commands read the published brief and use the original Q
   assert.ok(!bot.groupMessages.snapshot('group').some(message=>message.id==='one' || message.isBot));
 
   response={...issue,body_md:('- **Game**：五折\n').repeat(260)};
-  await post('long','<@!self> /news','GROUP_AT_MESSAGE_CREATE');
+  await post('long','<@!self> /sgn','GROUP_AT_MESSAGE_CREATE');
   await Promise.all(bot.pendingReplies);
   const long=sent.filter(([,body])=>body.msg_id==='long').map(([,body])=>body);
   assert.equal(long[0].msg_type,2);
@@ -110,12 +112,12 @@ test('signed group news commands read the published brief and use the original Q
 
   response={error:'no_issue'};
   status=404;
-  await post('empty','/news');
+  await post('empty','/sgn');
   await Promise.all(bot.pendingReplies);
   assert.equal(sent.at(-1)[1].content,'这个主题还没有发布简报。');
   response={error:'internal_error'};
   status=503;
-  await post('offline','/news');
+  await post('offline','/sgn');
   await Promise.all(bot.pendingReplies);
   assert.equal(sent.at(-1)[1].content,'暂时无法读取新闻，请稍后再试。');
   assert.equal(asked.length,0);
