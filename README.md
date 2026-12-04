@@ -43,7 +43,7 @@ TRENDRADAR_MCP_URL=http://127.0.0.1:3333/mcp
 # TRENDRADAR_RSS_FEED=steam-cn-specials
 ```
 
-在 QQ 开放平台的群聊菜单启用 `/news` 并重启 QQ Bot。指令默认读取 TrendRadar 的最新热榜，填写 RSS 源 ID 后读取该源近 7 天的数据。结果最多 5 条，以纯文本回复。这条指令不调用模型，也不会触发新的抓取，可与 `/sgn` 同时使用。
+重启 QQ Bot 后继续发送 `/sgn`（如已设置 `NEWSBRIEF_COMMAND`，则使用该命令）。配置 MCP 地址时优先使用 TrendRadar，默认读取最新热榜，填写 RSS 源 ID 后读取该源近 7 天的数据。结果最多 5 条，以纯文本回复。查询不调用模型，也不会触发新的抓取。省略 MCP 地址时，指令按上面的新闻简报配置取稿。
 
 用 `curl -i http://127.0.0.1:8080/v1/topics/<topic_id>/issues/latest` 查看成稿，把 `<topic_id>` 换成实际值。响应中的 `no_issue` 表示该主题还没有成稿。日志中的 `qq_news_requested` 表示识别到命令，`qq_news_replied` 的 `issue_no` 表示 QQ 接受了该期回复。若 QQ 拒绝含原文链接的消息，可核对开放平台的「消息 URL 配置」。
 

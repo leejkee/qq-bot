@@ -10,7 +10,7 @@ import { groupReplyBody, isMarkdownRejection, MarkdownRejected, markdownToText, 
 import { markdownBasicProbe, markdownLinkProbe, markdownProbe } from './qq-markdown-probe.js';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 
-type GroupQuestionEvent = GroupMessageEvent & {questionImages?: readonly string[] | null; newsRequest?: 'newsbrief' | 'trendradar'};
+type GroupQuestionEvent = GroupMessageEvent & {questionImages?: readonly string[] | null; newsRequest?: boolean};
 
 function readIsYou(mention: unknown): boolean | null {
   if (mention && typeof mention === 'object' && 'is_you' in mention && typeof mention.is_you === 'boolean') {
@@ -34,7 +34,6 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
   private probeKey?: Buffer;
   imageInput = false;
   newsCommand?: string;
-  trendRadarEnabled = false;
   enableEventProbe() {
     this.probeKey = randomBytes(32);
   }
@@ -73,12 +72,9 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
     if (typeof senderId !== 'string' || !senderId) return;
     const rawContent = typeof data.content === 'string' ? data.content.trim() : '';
     const content = rawContent.replace(/<@!?[^<>\s]+>/g, '').trim();
-    const command = mentionsBot ? content : rawContent;
-    const newsRequest = command === this.newsCommand ? 'newsbrief'
-      : this.trendRadarEnabled && command === '/news' ? 'trendradar' : undefined;
-    if (newsRequest) {
+    if (this.newsCommand && (mentionsBot ? content : rawContent) === this.newsCommand) {
       super.dispatchEvent(type, {...packet, d: {
-        id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: [], newsRequest
+        id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: [], newsRequest: true
       }});
       return;
     }
@@ -128,7 +124,6 @@ export function createGroupBot(
   }, new GroupMessageStore(config.store?.messages, config.store && config.store.minutes * 60_000));
   bot.imageInput = config.imageInput ?? false;
   bot.newsCommand = config.newsCommand;
-  bot.trendRadarEnabled = Boolean(config.trendRadar);
   if (config.eventProbe || config.consoleProbe) bot.enableEventProbe();
   if (config.consoleProbe) {
     bot.receiver.on('packet', (packet: DataPacket) => {
@@ -217,7 +212,7 @@ export function createGroupBot(
     if (event.newsRequest) {
       logStage('qq_news_requested', started);
       try {
-        if (event.newsRequest === 'trendradar' && config.trendRadar) {
+        if (config.trendRadar) {
           const result = await readTrendRadar(config.trendRadar);
           await reply(result.kind === 'ok' ? result.message
             : result.kind === 'empty' ? 'TrendRadar 暂无可用新闻。'

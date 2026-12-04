@@ -90,7 +90,6 @@ export function readConfig(env: NodeJS.ProcessEnv) {
         endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
       throw new Error('TRENDRADAR_MCP_URL 需要有效的 HTTP 或 HTTPS MCP 地址');
     }
-    if (newsCommand === 'news') throw new Error('NEWSBRIEF_COMMAND 与 TrendRadar 的 /news 冲突');
     trendRadar = {url: endpoint.href, rssFeed: env.TRENDRADAR_RSS_FEED?.trim() || undefined};
   }
   const mode = env.NODE_ENV ?? 'development';

@@ -12,11 +12,13 @@ const env={BOT_APPID:'app',BOT_SECRET:'fixture!',BOT_SANDBOX:'false',
   LLM_CHAT_URL:'https://model.example/chat',LLM_API_KEY:'fixture',LLM_MODEL:'model'};
 const topicId = 'a'.repeat(64);
 
-test('TrendRadar requires a valid MCP endpoint and reserves /news when enabled', () => {
+test('TrendRadar requires a valid MCP endpoint and reuses the configured news command', () => {
   assert.equal(readConfig(env).trendRadar, undefined);
   assert.throws(() => readConfig({...env, TRENDRADAR_MCP_URL: 'file:///etc'}), /TRENDRADAR_MCP_URL/);
-  assert.throws(() => readConfig({...env, TRENDRADAR_MCP_URL: 'http://localhost:3333/mcp',
-    NEWSBRIEF_COMMAND: 'news'}), /冲突/);
+  const config = readConfig({...env, TRENDRADAR_MCP_URL: 'http://localhost:3333/mcp',
+    NEWSBRIEF_COMMAND: '新闻'});
+  assert.equal(config.newsCommand, '/新闻');
+  assert.equal(config.trendRadar.url, 'http://localhost:3333/mcp');
 });
 
 test('the news command defaults to /sgn and can be overridden', () => {
@@ -31,7 +33,7 @@ test('the news command defaults to /sgn and can be overridden', () => {
   assert.throws(() => readConfig({...env, NEWSBRIEF_TOPIC_ID: topicId, NEWSBRIEF_BASE_URL: 'file:///etc'}), /NEWSBRIEF_BASE_URL/);
 });
 
-test('/news reads TrendRadar over MCP and never calls the model', async t => {
+test('/sgn prefers TrendRadar over newsbrief and never calls the model', async t => {
   const calls = [];
   const reader = createServer(async (request, response) => {
     const mcp = new Server({name: 'trendradar-fixture', version: '1.0.0'}, {capabilities: {tools: {}}});
@@ -54,15 +56,18 @@ test('/news reads TrendRadar over MCP and never calls the model', async t => {
     reader.listen(0, '127.0.0.1', resolve);
   });
   t.after(() => new Promise(resolve => reader.close(resolve)));
-  const config = readConfig({...env, TRENDRADAR_MCP_URL: `http://127.0.0.1:${reader.address().port}/mcp`,
+  const config = readConfig({...env, NEWSBRIEF_TOPIC_ID: topicId,
+    TRENDRADAR_MCP_URL: `http://127.0.0.1:${reader.address().port}/mcp`,
     TRENDRADAR_RSS_FEED: 'steam-cn-specials'});
   const {bot, post, sent, asked} = await openBot(t, config);
-  await post('rss', '/news');
-  await post('rss', '<@!self> /news', 'GROUP_AT_MESSAGE_CREATE');
+  await post('removed', '/news');
+  assert.equal(sent.length, 0);
+  await post('rss', '/sgn');
+  await post('rss', '<@!self> /sgn', 'GROUP_AT_MESSAGE_CREATE');
   await Promise.all(bot.pendingReplies);
   assert.deepEqual(sent[0][1], {msg_id: 'rss', msg_seq: 1, msg_type: 0,
     content: 'TrendRadar · 最近 7 天 RSS\n\n1. [Steam] 商店折扣\nhttps://store.steampowered.com/'});
-  await post('empty', '/news');
+  await post('empty', '/sgn');
   await Promise.all(bot.pendingReplies);
   assert.equal(sent[1][1].content, 'TrendRadar 暂无可用新闻。');
   assert.deepEqual(calls, Array(2).fill({name: 'get_latest_rss',
