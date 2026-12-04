@@ -121,7 +121,7 @@ export function readConfig(env: NodeJS.ProcessEnv) {
   }
   return {
     configDir, newsCommand: '/' + newsCommand, newsbrief: readNewsbriefConfig(env), trendRadar, replyFormat: replyFormat as ReplyFormat,
-    window: {messages: integer('CONTEXT_MAX_MESSAGES', 30, 2000), minutes: integer('CONTEXT_WINDOW_MINUTES', 10, 1440),
+    window: {messages: integer('CONTEXT_MAX_MESSAGES', 10, 2000), minutes: integer('CONTEXT_WINDOW_MINUTES', 5, 1440),
       tokens: integer('CONTEXT_HISTORY_TOKENS', 1500, 100000)},
     store: {messages: integer('GROUP_STORE_MAX_MESSAGES', 200, 2000), minutes: integer('GROUP_STORE_TTL_MINUTES', 60, 1440)},
     eventProbe: probe === 'true',

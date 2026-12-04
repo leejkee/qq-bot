@@ -90,8 +90,8 @@ TRENDRADAR_MCP_URL=http://127.0.0.1:3333/mcp
 
 | 参数 | 默认值 | 作用 |
 | --- | --- | --- |
-| `CONTEXT_MAX_MESSAGES` | 30 | 候选历史条数，上限 2000 |
-| `CONTEXT_WINDOW_MINUTES` | 10 | 从触发时间回看的分钟数，上限 1440 |
+| `CONTEXT_MAX_MESSAGES` | 10 | 候选历史条数，上限 2000 |
+| `CONTEXT_WINDOW_MINUTES` | 5 | 从触发时间回看的分钟数，上限 1440 |
 | `CONTEXT_HISTORY_TOKENS` | 1500 | 历史预算，上限 100000。按历史文本的 UTF-8 字节数估算，长记录可截短 |
 | `GROUP_STORE_MAX_MESSAGES` | 200 | 每群缓存条数，上限 2000 |
 | `GROUP_STORE_TTL_MINUTES` | 60 | 从接收时算起的缓存有效分钟数，上限 1440 |
