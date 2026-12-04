@@ -26,6 +26,7 @@ test('the news command defaults to /sgn and can be overridden', () => {
   assert.equal(readConfig(env).newsbrief, undefined);
   assert.equal(readConfig({...env, NEWSBRIEF_COMMAND: '/新闻'}).newsCommand, '/新闻');
   assert.throws(() => readConfig({...env, NEWSBRIEF_COMMAND: 'news more'}), /NEWSBRIEF_COMMAND/);
+  assert.throws(() => readConfig({...env, NEWSBRIEF_COMMAND: '/help'}), /NEWSBRIEF_COMMAND/);
   assert.deepEqual(readConfig({...env, NEWSBRIEF_TOPIC_ID: topicId}).newsbrief, {
     baseUrl: 'http://127.0.0.1:8080/', topicId
   });
@@ -112,6 +113,19 @@ async function openBot(t, config, rejectMarkdownFor) {
   }
   return {bot, post, sent, asked, logs};
 }
+
+test('/help lists /sgn and replies once without calling the model', async t => {
+  const {bot, post, sent, asked} = await openBot(t, readConfig(env));
+  await post('help', '/help');
+  await post('help', '<@!self> /help', 'GROUP_AT_MESSAGE_CREATE');
+  await post('mentioned-help', '<@!self> /help', 'GROUP_AT_MESSAGE_CREATE');
+  await Promise.all(bot.pendingReplies);
+  assert.deepEqual(sent.map(([, reply]) => reply), ['help', 'mentioned-help'].map(msg_id => ({
+    msg_id, msg_seq: 1, msg_type: 0,
+    content: '命令使用帮助\n/help — 查看命令帮助\n/sgn — 本周 Steam 折扣一览'
+  })));
+  assert.deepEqual(asked, []);
+});
 
 test('signed group news commands send one plain text reply without calling the model when newsbrief is unconfigured', async t => {
   const {bot, post, sent, asked, logs} = await openBot(t, readConfig(env));

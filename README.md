@@ -25,6 +25,8 @@ pnpm build
 
 ## QQ 群新闻指令
 
+发送 `/help` 可查看命令帮助，其中 `/sgn` 对应「本周 Steam 折扣一览」。如果希望从 QQ 群聊指令面板发送 `/help`，在 QQ 开放平台的群聊场景添加该命令。
+
 在 QQ 开放平台的「高级设置 → 菜单与指令 → 群聊场景」启用 `/sgn`。在同一台服务器启动 `newsbrief-api.service`，执行 `curl -fsS http://127.0.0.1:8080/v1/topics` 找到 Steam 游戏折扣主题的 `topic_id`。在 QQ Bot 的 `init.config` 中添加：
 
 ```dotenv

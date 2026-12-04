@@ -82,6 +82,7 @@ export function readConfig(env: NodeJS.ProcessEnv) {
   if (!/^[\p{L}\p{N}_-]{1,16}$/u.test(newsCommand)) {
     throw new Error('NEWSBRIEF_COMMAND 需要单个命令名，例如 sgn 或 新闻');
   }
+  if (newsCommand === 'help') throw new Error('NEWSBRIEF_COMMAND 不能使用保留命令 help');
   const trendRadarEndpoint = env.TRENDRADAR_MCP_URL?.trim();
   let trendRadar;
   if (trendRadarEndpoint) {

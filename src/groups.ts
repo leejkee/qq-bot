@@ -10,7 +10,7 @@ import { groupReplyBody, isMarkdownRejection, MarkdownRejected, markdownToText, 
 import { markdownBasicProbe, markdownLinkProbe, markdownProbe } from './qq-markdown-probe.js';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 
-type GroupQuestionEvent = GroupMessageEvent & {questionImages?: readonly string[] | null; newsRequest?: boolean};
+type GroupQuestionEvent = GroupMessageEvent & {questionImages?: readonly string[] | null; command?: 'help' | 'news'};
 
 function readIsYou(mention: unknown): boolean | null {
   if (mention && typeof mention === 'object' && 'is_you' in mention && typeof mention.is_you === 'boolean') {
@@ -72,9 +72,11 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
     if (typeof senderId !== 'string' || !senderId) return;
     const rawContent = typeof data.content === 'string' ? data.content.trim() : '';
     const content = rawContent.replace(/<@!?[^<>\s]+>/g, '').trim();
-    if (this.newsCommand && (mentionsBot ? content : rawContent) === this.newsCommand) {
+    const commandText = mentionsBot ? content : rawContent;
+    const command = commandText === '/help' ? 'help' : commandText === this.newsCommand ? 'news' : undefined;
+    if (command) {
       super.dispatchEvent(type, {...packet, d: {
-        id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: [], newsRequest: true
+        id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: [], command
       }});
       return;
     }
@@ -209,7 +211,18 @@ export function createGroupBot(
         return {receipt, format: 'text' as const};
       }
     };
-    if (event.newsRequest) {
+    if (event.command === 'help') {
+      const commands = ['命令使用帮助', '/help — 查看命令帮助'];
+      if (config.newsCommand) commands.push(`${config.newsCommand} — 本周 Steam 折扣一览`);
+      try {
+        await reply(commands.join('\n'), 1);
+        logStage('qq_help_replied', started);
+      } catch (error) {
+        logStage('qq_help_reply_failed', started, {qq_code: replyErrorCode(error)});
+      }
+      return;
+    }
+    if (event.command === 'news') {
       logStage('qq_news_requested', started);
       try {
         if (config.trendRadar) {
@@ -308,7 +321,7 @@ export function createGroupBot(
     if (!question || bot.groupMessages.hasTriggered(event.group_id, event.message_id)) return;
     if ((event.questionImages === null || event.questionImages?.length) &&
         !question.replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\s\u200D\uFE0F]/gu, '')) return;
-    const snapshot = event.newsRequest ? [] : bot.groupMessages.snapshot(event.group_id);
+    const snapshot = event.command ? [] : bot.groupMessages.snapshot(event.group_id);
     const reply = queue.enqueue(event.group_id, () => handleMessage(event, question, snapshot));
     if (!reply) {
       console.info(JSON.stringify({timestamp: new Date().toISOString(), stage: 'qq_reply_queue_full'}));
