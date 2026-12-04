@@ -5,11 +5,12 @@ import { GroupMessageStore, type GroupSnapshot } from './group-messages.js';
 import { GroupReplyQueue } from './group-reply-queue.js';
 import { latestNews, newsMessages } from './newsbrief.js';
 import { readTrendRadar } from './trendradar.js';
+import { readQuestionImageUrls } from './qq-images.js';
 import { groupReplyBody, isMarkdownRejection, MarkdownRejected, markdownToText, type ReplyFormat } from './qq-reply-format.js';
 import { markdownBasicProbe, markdownLinkProbe, markdownProbe } from './qq-markdown-probe.js';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 
-type GroupQuestionEvent = GroupMessageEvent & {command?: 'help' | 'news'};
+type GroupQuestionEvent = GroupMessageEvent & {command?: 'help' | 'news'; questionImages?: readonly string[] | null};
 
 function readIsYou(mention: unknown): boolean | null {
   if (mention && typeof mention === 'object' && 'is_you' in mention && typeof mention.is_you === 'boolean') {
@@ -35,6 +36,7 @@ function readAttachmentPlaceholder(attachment: unknown) {
 export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
   private probeKey?: Buffer;
   selfName?: string;
+  imageInput = false;
   newsCommand?: string;
   enableEventProbe() {
     this.probeKey = randomBytes(32);
@@ -104,9 +106,10 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
     });
     if (!mentionsBot || !content) return;
     if (attachmentText && !content.replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\s\u200D\uFE0F]/gu, '')) return;
+    const questionImages = this.imageInput ? readQuestionImageUrls(attachments) : undefined;
     // Keep the existing text parser for the current question.
     super.dispatchEvent(type, {...packet, d: {
-      id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: []
+      id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: [], questionImages
     }});
   }
 }
@@ -118,7 +121,7 @@ function replyErrorCode(error: unknown) {
 }
 
 export function createGroupBot(
-  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'newsCommand' | 'newsbrief' | 'trendRadar'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean},
+  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'newsCommand' | 'newsbrief' | 'trendRadar'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
   answer: GroupConversation
 ) {
   const bot = new GroupBot({
@@ -127,6 +130,7 @@ export function createGroupBot(
     logLevel: 'off'
   }, new GroupMessageStore(config.store?.messages, config.store && config.store.minutes * 60_000));
   bot.newsCommand = config.newsCommand;
+  bot.imageInput = config.imageInput ?? false;
   if (config.eventProbe || config.consoleProbe) bot.enableEventProbe();
   if (config.consoleProbe) {
     bot.receiver.on('packet', (packet: DataPacket) => {
@@ -276,15 +280,21 @@ export function createGroupBot(
     }
     const modelStarted = Date.now();
     let text: string;
-    const result = await answer(question, snapshot, snapshot.find(message => message.id === event.message_id));
+    const trigger = snapshot.find(message => message.id === event.message_id);
+    const result = await answer(question, snapshot, trigger, event.questionImages);
     if (result.ok) {
       text = result.text;
+      if (trigger && event.questionImages?.length && result.imageSummary) {
+        bot.groupMessages.recordImageSummary(trigger, result.imageSummary);
+      }
       logStage('model_answered', modelStarted);
     } else {
       logStage('model_failed', modelStarted, {
         reason: result.reason, status: result.status
       });
-      text = '暂时无法回答，请稍后重新 @ 我。';
+      text = result.reason === 'image_unavailable'
+        ? '暂时无法读取这条消息里的图片。请重新发送，或把图里的关键信息打成文字。'
+        : '暂时无法回答，请稍后重新 @ 我。';
     }
     const sending = Date.now();
     try {

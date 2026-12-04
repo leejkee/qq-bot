@@ -6,6 +6,7 @@ export type GroupMessage = Readonly<{
   timestamp: number;
   content: string;
   attachmentText?: string;
+  imageSummary?: string;
   messageIndex?: string;
   replyTo?: string;
   replyToIndex?: string;
@@ -63,6 +64,13 @@ export class GroupMessageStore {
     return Object.freeze(Array.from(entries)
       .filter(entry => entry.receivedAt + this.messageTtl > now)
       .map(entry => entry.message));
+  }
+
+  recordImageSummary(trigger: GroupMessage, imageSummary: string) {
+    const entry = this.groups.get(trigger.groupId)?.messages.get(trigger.id);
+    if (!entry || entry.receivedAt + this.messageTtl <= Date.now() || entry.message.isBot ||
+        entry.message.senderId !== trigger.senderId || entry.message.timestamp !== trigger.timestamp) return;
+    entry.message = Object.freeze({...entry.message, imageSummary});
   }
 
   hasTriggered(groupId: string, messageId: string) {

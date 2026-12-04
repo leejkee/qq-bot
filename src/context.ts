@@ -14,8 +14,10 @@ function render(line: ContextLine) {
   return `${line.prefix}${reference} 正文=${quote(line.text)}`;
 }
 
-function withAttachments(text: string, message: GroupMessage) {
-  return [text, message.attachmentText].filter(Boolean).join(' ');
+function historyText(message: GroupMessage) {
+  if (!message.imageSummary) return [message.content, message.attachmentText].filter(Boolean).join(' ');
+  const otherAttachments = message.attachmentText?.split(' ').filter(label => label !== '[图片]').join(' ');
+  return [message.content, `[图片摘要：${message.imageSummary}]`, otherAttachments].filter(Boolean).join(' ');
 }
 
 export function buildContext(snapshot: GroupSnapshot, trigger: GroupMessage, policy: WindowPolicy, question = trigger.content) {
@@ -60,7 +62,7 @@ export function buildContext(snapshot: GroupSnapshot, trigger: GroupMessage, pol
     const referenced = parent(message);
     const row: ContextLine = {
       prefix: `[#${numbers.get(message)}] 时间=${message.timestamp} ${speaker(message)}`,
-      replyTo: referenced ? numbers.get(referenced) : undefined, text: withAttachments(message.content, message)
+      replyTo: referenced ? numbers.get(referenced) : undefined, text: historyText(message)
     };
     let size = Buffer.byteLength(render(row));
     const available = remaining - Number(rows.size > 0);
@@ -94,6 +96,6 @@ export function buildContext(snapshot: GroupSnapshot, trigger: GroupMessage, pol
     history: history.join('\n'),
     current: render({prefix: `[当前问题] ${currentSpeaker}`,
       replyTo: quoted && rows.has(quoted) ? numbers.get(quoted) : undefined,
-      text: withAttachments(question, trigger)})
+      text: [question, trigger.attachmentText].filter(Boolean).join(' ')})
   };
 }

@@ -16,20 +16,22 @@ export function createCompletion(config: ModelConfig, request = fetch) {
   const endpoint = URL.parse(config.url);
   const supportsReadUrl = config.model === 'deepseek-flash' && endpoint !== null && isDeepSeekChatEndpoint(endpoint);
   return async (messages: readonly ChatMessage[], currentQuestion?: string): Promise<string> => {
-    const webSearch = config.webSearch;
     const last = messages.at(-1);
-    const readUrl = supportsReadUrl && containsWebLink(currentQuestion ?? (last?.role === 'user' ? last.content : ''));
+    const imageInput = last?.role === 'user' && typeof last.content !== 'string';
+    const webSearch = config.webSearch && !imageInput;
+    const text = last?.role === 'user' && typeof last.content === 'string' ? last.content : '';
+    const readUrl = supportsReadUrl && !imageInput && containsWebLink(currentQuestion ?? text);
     const tools = [];
     if (webSearch) tools.push({type: 'deepseek_web_search'});
     if (readUrl) tools.push({type: 'deepseek_read_url'});
     // DeepSeek skips standalone link reading when thinking and search are both enabled.
-    const webTools = tools.length ? {
+    const options = imageInput ? {response_format: {type: 'json_object'}, thinking: {type: 'disabled'}} : tools.length ? {
       tools, thinking: {type: readUrl ? 'disabled' : 'enabled'}
     } : {};
     const response = await request(config.url, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(config.timeoutMs),
       headers: {authorization: 'Bearer ' + config.key, 'content-type': 'application/json'},
-      body: JSON.stringify({model: config.model, stream: false, messages, ...webTools})
+      body: JSON.stringify({model: config.model, stream: false, messages, ...options})
     });
     if (!response.ok) {
       await response.body?.cancel();

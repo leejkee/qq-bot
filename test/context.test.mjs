@@ -4,6 +4,8 @@ import {buildContext} from '../src/context.ts';
 import {readConfig} from '../src/config.ts';
 import {createGroupBot} from '../src/groups.ts';
 import {createGroupConversation} from '../src/conversation.ts';
+import {createCompletion} from '../src/llm.ts';
+import {downloadQuestionImage} from '../src/qq-images.ts';
 
 test('群聊窗口按引用优先级裁剪，过滤其他群、过期和超条数的消息', () => {
   const trigger = {id: 'current', groupId: 'group', senderId: 'private-id', displayName: '小明',
@@ -59,4 +61,82 @@ test('群消息入口把前一次成功回答传给追问，并保持当前问�
   assert.match(history[1], /^\[#2\] 时间=\d+ 机器人 昵称="墨菲" 引用=#1 正文="STM32"$/u);
   assert.equal(history.length, 2);
   assert.deepEqual(question, {role: 'user', content: '[当前问题] 成员1 正文="它有几个串口？"'});
+});
+
+test('仅下载本轮 @ 的顶层图片，后续问答只读取缓存中的图片摘要', async t => {
+  t.mock.method(console, 'info', () => {});
+  const env = {BOT_APPID: 'app', BOT_SECRET: 'fixture', BOT_SANDBOX: 'true', LLM_API_KEY: 'fixture',
+    LLM_CHAT_URL: 'https://api.deepseek.com/chat/completions', LLM_MODEL: 'deepseek-flash',
+    LLM_IMAGE_INPUT: 'true', LLM_WEB_SEARCH: 'true'};
+  const config = readConfig(env);
+  assert.equal(config.llm.imageInput, true);
+  assert.equal(readConfig({...env, LLM_IMAGE_INPUT: undefined}).llm.imageInput, false);
+  assert.throws(() => readConfig({...env, LLM_MODEL: 'qwen-plus'}), /LLM_IMAGE_INPUT/);
+
+  const requests = [], downloads = [], replies = [];
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWnUAAAAASUVORK5CYII=';
+  const loadImage = url => downloadQuestionImage(url, async (source, options) => {
+    assert.equal(source.origin, 'https://multimedia.nt.qq.com.cn');
+    assert.equal(options.redirect, 'error');
+    downloads.push(source.searchParams.get('fileid'));
+    return new Response(Buffer.from(png, 'base64'));
+  });
+  const complete = createCompletion(config.llm, async (_url, options) => {
+    const body = JSON.parse(options.body);
+    requests.push(body);
+    const text = body.response_format ? JSON.stringify({answer: '端口在开发板左侧。',
+      image_summary: '绿色开发板，\n左侧有两个接口。https://example.invalid/private'}) : '文字回答';
+    return Response.json({choices: [{message: {content: text}}]});
+  });
+  const bot = createGroupBot({...config, imageInput: config.llm.imageInput, replyFormat: 'text'},
+    createGroupConversation(complete, undefined, config.window, loadImage));
+  bot.request.defaults.adapter = async req => {
+    const body = JSON.parse(req.data);
+    replies.push(body);
+    return {data: {id: 'reply-' + body.msg_id}, status: 200, headers: {}, config: req};
+  };
+  const image = file => ({content_type: 'image/png', url: 'multimedia.nt.qq.com.cn/download?fileid=' + file});
+  const dispatch = (type, id, sender, content, extras = {}) => bot.dispatchEvent(type, {d: {
+    id, group_openid: 'group', author: {member_openid: sender}, content, ...extras
+  }});
+  const group = 'GROUP_MESSAGE_CREATE', at = 'GROUP_AT_MESSAGE_CREATE';
+  dispatch(group, 'other-photo', 'other', '群友的图', {attachments: [image('other-image')]});
+  dispatch(group, 'earlier-photo', 'member', '', {attachments: [image('earlier-image')]});
+  assert.equal(requests.length, 0);
+  const extras = {attachments: [image('current-image'), {content_type: 'audio/mpeg'}],
+    message_reference: {message_id: 'other-photo'}, msg_elements: [{attachments: [image('quoted-image')]}]};
+  dispatch(at, 'picture-question', 'member', '接口在哪？', extras);
+  dispatch(at, 'picture-question', 'member', '接口在哪？', extras);
+  await Promise.all(bot.pendingReplies);
+  assert.deepEqual(downloads, ['current-image']);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].response_format, {type: 'json_object'});
+  assert.equal(requests[0].tools, undefined);
+  const [rules, history, current] = requests[0].messages;
+  assert.match(rules.content, /image_summary/);
+  assert.match(history.content, /群友的图 \[图片\]/u);
+  assert.match(current.content[0].text, /引用=#1 正文="接口在哪？ \[图片\] \[语音\]"/u);
+  assert.deepEqual(current.content.slice(1), [{type: 'image_url', image_url: {url: 'data:image/png;base64,' + png}}]);
+  assert.deepEqual(replies, [{msg_id: 'picture-question', msg_seq: 1, msg_type: 0, content: '端口在开发板左侧。'}]);
+
+  dispatch(at, 'follow-up', 'member', '接口有几个？', {message_reference: {message_id: 'picture-question'}});
+  await Promise.all(bot.pendingReplies);
+  const followUp = requests[1];
+  assert.equal(requests.length, 2);
+  assert.equal(followUp.response_format, undefined);
+  assert.deepEqual(followUp.tools, [{type: 'deepseek_web_search'}]);
+  assert.ok(followUp.messages.every(message => typeof message.content === 'string'));
+  assert.match(followUp.messages[1].content, /接口在哪？ \[图片摘要：绿色开发板， 左侧有两个接口。\] \[语音\]/u);
+  assert.doesNotMatch(JSON.stringify(followUp), /data:image|fileid|example\.invalid/);
+  assert.doesNotMatch(JSON.stringify(bot.groupMessages.snapshot('group')), /data:image|fileid/);
+  assert.deepEqual(downloads, ['current-image']);
+
+  dispatch(at, 'unsupported-image', 'member', '这是什么？', {attachments: [
+    {content_type: 'image/png', url: 'https://example.invalid/download'}
+  ]});
+  await Promise.all(bot.pendingReplies);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(downloads, ['current-image']);
+  assert.equal(replies.at(-1).msg_id, 'unsupported-image');
+  assert.match(replies.at(-1).content, /无法读取/);
 });
