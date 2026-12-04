@@ -1,33 +1,28 @@
-# 普通配置，可直接使用。修改后重启进程。
-# 开发目录默认如下，生产默认 /etc/qq-bot、/var/lib/qq-bot、/var/log/qq-bot。
-# QQBOT_CONFIG_DIR=./config
-# QQBOT_DATA_DIR=./data
-# QQBOT_LOG_DIR=./logs
-QQBOT_EVENT_PROBE=false
-# 正式回答使用原生 Markdown，设为 text 时直接发送纯文本
+# 普通配置。按需取消注释，修改后重启 QQ Bot。
+# 群聊回答格式：markdown 或 text。
 QQBOT_REPLY_FORMAT=markdown
 
-# 每次模型请求的超时时间，单位为秒，填写正整数
+# 单次模型请求的超时时间，单位为秒。
 LLM_REQUEST_TIMEOUT_SECONDS=120
 
-# 可选的系统提示词文件，写绝对路径或相对于 QQBOT_CONFIG_DIR 的路径
+# 自定义系统提示词。生产可填写运行账号可读的绝对路径。
+# LLM_SYSTEM_PROMPT_FILE=/opt/qq-bot/config/system-prompt.txt
+# 开发模式的相对路径默认从项目目录下的 config/ 解析。
 # LLM_SYSTEM_PROMPT_FILE=system-prompt.txt
-# 启用 DeepSeek 深度思考搜索
-LLM_WEB_SEARCH=true
-# 同一条群 @ 提问可使用 DeepSeek Flash 看图，历史仅保存摘要
-LLM_IMAGE_INPUT=false
+
+# DeepSeek 官方 Chat Completions 深度思考搜索，默认关闭。
+# LLM_WEB_SEARCH=true
+# 官方 DeepSeek deepseek-flash 看图，默认关闭。只读取本条群 @ 的图片，历史使用文字摘要。
+# LLM_IMAGE_INPUT=true
+
+# 群聊上下文：候选条数、回看分钟数和逐行历史文本的字节预算。
 CONTEXT_MAX_MESSAGES=30
 CONTEXT_WINDOW_MINUTES=10
 CONTEXT_HISTORY_TOKENS=1500
-GROUP_STORE_MAX_MESSAGES=200
-GROUP_STORE_TTL_MINUTES=60
 
-# 群新闻指令，默认 /sgn。未填主题 ID 时回复 no news。
-# NEWSBRIEF_COMMAND=sgn
-# NEWSBRIEF_TOPIC_ID=填入 Steam 游戏折扣主题的 64 位 topic_id
-# NEWSBRIEF_BASE_URL=http://127.0.0.1:8080
-
-# TrendRadar MCP 地址，配置后群指令 /sgn 优先查询 TrendRadar。
+# 配置 MCP 地址后，/sgn 查询 TrendRadar 最新热榜。
 # TRENDRADAR_MCP_URL=http://127.0.0.1:3333/mcp
-# 可选，设置后 /sgn 查询该 RSS 源最近 7 天的条目。
+# 可选 RSS 源 ID，设置后查询该源近 7 天的数据。
 # TRENDRADAR_RSS_FEED=steam-cn-specials
+# 可选：与 QQ 开放平台一致的新闻指令名，默认 sgn。
+# NEWSBRIEF_COMMAND=sgn
