@@ -33,6 +33,18 @@ NEWSBRIEF_TOPIC_ID=填入返回的64位主题ID
 
 重启 QQ Bot，从群聊指令面板发送 `/sgn`。机器人读取该主题最新一期，并按 `QQBOT_REPLY_FORMAT` 回复。新闻较长时最多发四段。省略主题 ID 时仍回复 `no news`。如果取稿服务地址或 QQ 指令有变化，可在 `init.config` 中修改 `NEWSBRIEF_BASE_URL`（默认 `http://127.0.0.1:8080`）和 `NEWSBRIEF_COMMAND`（默认 `sgn`）。
 
+### TrendRadar 热榜和 RSS
+
+在 TrendRadar 仓库的 `docker/` 目录执行 `docker compose up -d trendradar trendradar-mcp`，让抓取服务和 MCP 服务共享 `output/`。同机部署时，在 QQ Bot 的 `init.config` 中添加：
+
+```dotenv
+TRENDRADAR_MCP_URL=http://127.0.0.1:3333/mcp
+# 可选，填写已配置并抓取的 RSS 源 ID，例如 steam-cn-specials
+# TRENDRADAR_RSS_FEED=steam-cn-specials
+```
+
+在 QQ 开放平台的群聊菜单启用 `/news` 并重启 QQ Bot。指令默认读取 TrendRadar 的最新热榜，填写 RSS 源 ID 后读取该源近 7 天的数据。结果最多 5 条，以纯文本回复。这条指令不调用模型，也不会触发新的抓取，可与 `/sgn` 同时使用。
+
 用 `curl -i http://127.0.0.1:8080/v1/topics/<topic_id>/issues/latest` 查看成稿，把 `<topic_id>` 换成实际值。响应中的 `no_issue` 表示该主题还没有成稿。日志中的 `qq_news_requested` 表示识别到命令，`qq_news_replied` 的 `issue_no` 表示 QQ 接受了该期回复。若 QQ 拒绝含原文链接的消息，可核对开放平台的「消息 URL 配置」。
 
 [QQ 开放平台指令配置](https://github.com/tencent-connect/bot-docs/blob/main/docs/README.md#912-指令配置)

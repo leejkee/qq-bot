@@ -17,6 +17,7 @@
     "probe": "node --env-file=.env --import tsx src/index.ts --console-probe"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "qq-official-bot": "1.2.3"
   },
   "devDependencies": {

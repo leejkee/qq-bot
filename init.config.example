@@ -26,3 +26,8 @@ GROUP_STORE_TTL_MINUTES=60
 # NEWSBRIEF_COMMAND=sgn
 # NEWSBRIEF_TOPIC_ID=填入 Steam 游戏折扣主题的 64 位 topic_id
 # NEWSBRIEF_BASE_URL=http://127.0.0.1:8080
+
+# TrendRadar MCP 地址，配置后启用群指令 /news。
+# TRENDRADAR_MCP_URL=http://127.0.0.1:3333/mcp
+# 可选，设置后 /news 查询该 RSS 源最近 7 天的条目。
+# TRENDRADAR_RSS_FEED=steam-cn-specials

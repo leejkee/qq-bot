@@ -2,12 +2,22 @@ import assert from 'node:assert/strict';
 import {createPrivateKey, sign} from 'node:crypto';
 import {createServer} from 'node:http';
 import test from 'node:test';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import {CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {readConfig} from '../src/config.ts';
 import {createGroupBot} from '../src/groups.ts';
 
 const env={BOT_APPID:'app',BOT_SECRET:'fixture!',BOT_SANDBOX:'false',
   LLM_CHAT_URL:'https://model.example/chat',LLM_API_KEY:'fixture',LLM_MODEL:'model'};
 const topicId = 'a'.repeat(64);
+
+test('TrendRadar requires a valid MCP endpoint and reserves /news when enabled', () => {
+  assert.equal(readConfig(env).trendRadar, undefined);
+  assert.throws(() => readConfig({...env, TRENDRADAR_MCP_URL: 'file:///etc'}), /TRENDRADAR_MCP_URL/);
+  assert.throws(() => readConfig({...env, TRENDRADAR_MCP_URL: 'http://localhost:3333/mcp',
+    NEWSBRIEF_COMMAND: 'news'}), /冲突/);
+});
 
 test('the news command defaults to /sgn and can be overridden', () => {
   assert.equal(readConfig(env).newsCommand, '/sgn');
@@ -19,6 +29,45 @@ test('the news command defaults to /sgn and can be overridden', () => {
   });
   assert.throws(() => readConfig({...env, NEWSBRIEF_TOPIC_ID: '../other'}), /NEWSBRIEF_TOPIC_ID/);
   assert.throws(() => readConfig({...env, NEWSBRIEF_TOPIC_ID: topicId, NEWSBRIEF_BASE_URL: 'file:///etc'}), /NEWSBRIEF_BASE_URL/);
+});
+
+test('/news reads TrendRadar over MCP and never calls the model', async t => {
+  const calls = [];
+  const reader = createServer(async (request, response) => {
+    const mcp = new Server({name: 'trendradar-fixture', version: '1.0.0'}, {capabilities: {tools: {}}});
+    const transport = new StreamableHTTPServerTransport({sessionIdGenerator: undefined, enableJsonResponse: true});
+    mcp.setRequestHandler(CallToolRequestSchema, async ({params}) => {
+      calls.push(params);
+      const result = calls.length === 1
+        ? {success: true, data: [{title: '商店折扣', feed_name: 'Steam', url: 'https://store.steampowered.com/'}]}
+        : {success: false, error: {code: 'DATA_NOT_FOUND'}};
+      const serialized = JSON.stringify(result);
+      return {content: [{type: 'text', text: serialized}],
+        ...(calls.length === 1 ? {structuredContent: {result: serialized}} : {})};
+    });
+    response.once('close', () => void mcp.close());
+    await mcp.connect(transport);
+    await transport.handleRequest(request, response);
+  });
+  await new Promise((resolve, reject) => {
+    reader.once('error', reject);
+    reader.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise(resolve => reader.close(resolve)));
+  const config = readConfig({...env, TRENDRADAR_MCP_URL: `http://127.0.0.1:${reader.address().port}/mcp`,
+    TRENDRADAR_RSS_FEED: 'steam-cn-specials'});
+  const {bot, post, sent, asked} = await openBot(t, config);
+  await post('rss', '/news');
+  await post('rss', '<@!self> /news', 'GROUP_AT_MESSAGE_CREATE');
+  await Promise.all(bot.pendingReplies);
+  assert.deepEqual(sent[0][1], {msg_id: 'rss', msg_seq: 1, msg_type: 0,
+    content: 'TrendRadar · 最近 7 天 RSS\n\n1. [Steam] 商店折扣\nhttps://store.steampowered.com/'});
+  await post('empty', '/news');
+  await Promise.all(bot.pendingReplies);
+  assert.equal(sent[1][1].content, 'TrendRadar 暂无可用新闻。');
+  assert.deepEqual(calls, Array(2).fill({name: 'get_latest_rss',
+    arguments: {feeds: ['steam-cn-specials'], days: 7, limit: 5}}));
+  assert.deepEqual(asked, []);
 });
 
 async function openBot(t, config, rejectMarkdownFor) {

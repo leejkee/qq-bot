@@ -4,12 +4,13 @@ import type { GroupConversation } from './conversation.js';
 import { GroupMessageStore, type GroupSnapshot } from './group-messages.js';
 import { GroupReplyQueue } from './group-reply-queue.js';
 import { latestNews, newsMessages } from './newsbrief.js';
+import { readTrendRadar } from './trendradar.js';
 import { readQuestionImageUrls } from './qq-images.js';
 import { groupReplyBody, isMarkdownRejection, MarkdownRejected, markdownToText, type ReplyFormat } from './qq-reply-format.js';
 import { markdownBasicProbe, markdownLinkProbe, markdownProbe } from './qq-markdown-probe.js';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 
-type GroupQuestionEvent = GroupMessageEvent & {questionImages?: readonly string[] | null; newsRequest?: boolean};
+type GroupQuestionEvent = GroupMessageEvent & {questionImages?: readonly string[] | null; newsRequest?: 'newsbrief' | 'trendradar'};
 
 function readIsYou(mention: unknown): boolean | null {
   if (mention && typeof mention === 'object' && 'is_you' in mention && typeof mention.is_you === 'boolean') {
@@ -33,6 +34,7 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
   private probeKey?: Buffer;
   imageInput = false;
   newsCommand?: string;
+  trendRadarEnabled = false;
   enableEventProbe() {
     this.probeKey = randomBytes(32);
   }
@@ -71,9 +73,12 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
     if (typeof senderId !== 'string' || !senderId) return;
     const rawContent = typeof data.content === 'string' ? data.content.trim() : '';
     const content = rawContent.replace(/<@!?[^<>\s]+>/g, '').trim();
-    if (this.newsCommand && (mentionsBot ? content : rawContent) === this.newsCommand) {
+    const command = mentionsBot ? content : rawContent;
+    const newsRequest = command === this.newsCommand ? 'newsbrief'
+      : this.trendRadarEnabled && command === '/news' ? 'trendradar' : undefined;
+    if (newsRequest) {
       super.dispatchEvent(type, {...packet, d: {
-        id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: [], newsRequest: true
+        id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: [], newsRequest
       }});
       return;
     }
@@ -113,7 +118,7 @@ function replyErrorCode(error: unknown) {
 }
 
 export function createGroupBot(
-  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'newsCommand' | 'newsbrief'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
+  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'newsCommand' | 'newsbrief' | 'trendRadar'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
   answer: GroupConversation
 ) {
   const bot = new GroupBot({
@@ -123,6 +128,7 @@ export function createGroupBot(
   }, new GroupMessageStore(config.store?.messages, config.store && config.store.minutes * 60_000));
   bot.imageInput = config.imageInput ?? false;
   bot.newsCommand = config.newsCommand;
+  bot.trendRadarEnabled = Boolean(config.trendRadar);
   if (config.eventProbe || config.consoleProbe) bot.enableEventProbe();
   if (config.consoleProbe) {
     bot.receiver.on('packet', (packet: DataPacket) => {
@@ -211,6 +217,14 @@ export function createGroupBot(
     if (event.newsRequest) {
       logStage('qq_news_requested', started);
       try {
+        if (event.newsRequest === 'trendradar' && config.trendRadar) {
+          const result = await readTrendRadar(config.trendRadar);
+          await reply(result.kind === 'ok' ? result.message
+            : result.kind === 'empty' ? 'TrendRadar 暂无可用新闻。'
+            : '暂时无法读取 TrendRadar，请稍后再试。', 1);
+          logStage('qq_news_replied', started, {source: 'trendradar', result: result.kind});
+          return;
+        }
         if (!config.newsbrief) {
           await reply('no news', 1);
           logStage('qq_news_replied', started, {result: 'unconfigured'});

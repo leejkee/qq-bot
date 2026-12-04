@@ -82,6 +82,17 @@ export function readConfig(env: NodeJS.ProcessEnv) {
   if (!/^[\p{L}\p{N}_-]{1,16}$/u.test(newsCommand)) {
     throw new Error('NEWSBRIEF_COMMAND 需要单个命令名，例如 sgn 或 新闻');
   }
+  const trendRadarEndpoint = env.TRENDRADAR_MCP_URL?.trim();
+  let trendRadar;
+  if (trendRadarEndpoint) {
+    const endpoint = URL.parse(trendRadarEndpoint);
+    if (!endpoint || !['http:', 'https:'].includes(endpoint.protocol) ||
+        endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+      throw new Error('TRENDRADAR_MCP_URL 需要有效的 HTTP 或 HTTPS MCP 地址');
+    }
+    if (newsCommand === 'news') throw new Error('NEWSBRIEF_COMMAND 与 TrendRadar 的 /news 冲突');
+    trendRadar = {url: endpoint.href, rssFeed: env.TRENDRADAR_RSS_FEED?.trim() || undefined};
+  }
   const mode = env.NODE_ENV ?? 'development';
   if (!['development', 'test', 'production'].includes(mode)) throw new Error('NODE_ENV 无效');
   function directory(key: string, fallback: string, production: string) {
@@ -109,7 +120,7 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     if (!systemPrompt) throw new Error('LLM_SYSTEM_PROMPT_FILE 指定的文件为空');
   }
   return {
-    configDir, newsCommand: '/' + newsCommand, newsbrief: readNewsbriefConfig(env), replyFormat: replyFormat as ReplyFormat,
+    configDir, newsCommand: '/' + newsCommand, newsbrief: readNewsbriefConfig(env), trendRadar, replyFormat: replyFormat as ReplyFormat,
     window: {messages: integer('CONTEXT_MAX_MESSAGES', 30, 2000), minutes: integer('CONTEXT_WINDOW_MINUTES', 10, 1440),
       tokens: integer('CONTEXT_HISTORY_TOKENS', 1500, 100000)},
     store: {messages: integer('GROUP_STORE_MAX_MESSAGES', 200, 2000), minutes: integer('GROUP_STORE_TTL_MINUTES', 60, 1440)},
