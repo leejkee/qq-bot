@@ -5,12 +5,11 @@ import { GroupMessageStore, type GroupSnapshot } from './group-messages.js';
 import { GroupReplyQueue } from './group-reply-queue.js';
 import { latestNews, newsMessages } from './newsbrief.js';
 import { readTrendRadar } from './trendradar.js';
-import { readQuestionImageUrls } from './qq-images.js';
 import { groupReplyBody, isMarkdownRejection, MarkdownRejected, markdownToText, type ReplyFormat } from './qq-reply-format.js';
 import { markdownBasicProbe, markdownLinkProbe, markdownProbe } from './qq-markdown-probe.js';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 
-type GroupQuestionEvent = GroupMessageEvent & {questionImages?: readonly string[] | null; command?: 'help' | 'news'};
+type GroupQuestionEvent = GroupMessageEvent & {command?: 'help' | 'news'};
 
 function readIsYou(mention: unknown): boolean | null {
   if (mention && typeof mention === 'object' && 'is_you' in mention && typeof mention.is_you === 'boolean') {
@@ -20,19 +19,22 @@ function readIsYou(mention: unknown): boolean | null {
 }
 
 function readAttachmentPlaceholder(attachment: unknown) {
-  if (attachment && typeof attachment === 'object' && 'content_type' in attachment &&
-      typeof attachment.content_type === 'string') {
-    const kind = attachment.content_type.split('/')[0];
-    if (kind === 'image') return '[图片]';
-    if (kind === 'video') return '[视频]';
-    if (kind === 'audio') return '[语音]';
+  if (attachment && typeof attachment === 'object') {
+    if ('content_type' in attachment && typeof attachment.content_type === 'string') {
+      const kind = attachment.content_type.toLowerCase().split('/')[0];
+      if (kind === 'image') return '[图片]';
+      if (kind === 'video') return '[视频]';
+      if (kind === 'audio') return '[语音]';
+      if (kind === 'application' || kind === 'text') return '[文件]';
+    }
+    if ('filename' in attachment && typeof attachment.filename === 'string') return '[文件]';
   }
   return '[附件]';
 }
 
 export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
   private probeKey?: Buffer;
-  imageInput = false;
+  selfName?: string;
   newsCommand?: string;
   enableEventProbe() {
     this.probeKey = randomBytes(32);
@@ -81,8 +83,8 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
       return;
     }
     const attachments: unknown[] = Array.isArray(data.attachments) ? data.attachments : [];
-    const historyContent = [content, ...attachments.map(readAttachmentPlaceholder)].filter(Boolean).join(' ');
-    if (!historyContent) return;
+    const attachmentText = [...attachments.map(readAttachmentPlaceholder), ...(data.ark_data ? ['[卡片]'] : [])].join(' ');
+    if (!content && !attachmentText) return;
 
     const sceneExtensions: unknown[] = Array.isArray(data.message_scene?.ext) ? data.message_scene.ext : [];
     const messageIndex = sceneExtensions.find((entry): entry is string =>
@@ -93,18 +95,18 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
     const timestamp = typeof data.timestamp === 'string' ? Date.parse(data.timestamp) : NaN;
     this.groupMessages.record({
       id: data.id, groupId: group, senderId,
-      displayName: typeof author.username === 'string' ? author.username.trim().slice(0, 64) : undefined,
+      displayName: typeof author.username === 'string' ? author.username.trim().slice(0, 64) || undefined : undefined,
       timestamp: Number.isFinite(timestamp) ? timestamp : Date.now(),
-      content: historyContent, messageIndex: messageIndex?.slice('msg_idx='.length) || undefined,
+      content, attachmentText: attachmentText || undefined, messageIndex: messageIndex?.slice('msg_idx='.length) || undefined,
       replyTo: typeof replyTo === 'string' && replyTo ? replyTo : undefined,
       replyToIndex: replyToIndex?.slice('ref_msg_idx='.length) || undefined,
       mentionsBot, isBot: false
     });
     if (!mentionsBot || !content) return;
-    const questionImages = this.imageInput ? readQuestionImageUrls(attachments) : undefined;
+    if (attachmentText && !content.replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\s\u200D\uFE0F]/gu, '')) return;
     // Keep the existing text parser for the current question.
     super.dispatchEvent(type, {...packet, d: {
-      id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: [], questionImages
+      id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: []
     }});
   }
 }
@@ -116,7 +118,7 @@ function replyErrorCode(error: unknown) {
 }
 
 export function createGroupBot(
-  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'newsCommand' | 'newsbrief' | 'trendRadar'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
+  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'newsCommand' | 'newsbrief' | 'trendRadar'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean},
   answer: GroupConversation
 ) {
   const bot = new GroupBot({
@@ -124,7 +126,6 @@ export function createGroupBot(
     intents: ['GROUP_AND_C2C_EVENT'], mode: ReceiverMode.WEBHOOK, port: 3000, path: '/qq/callback',
     logLevel: 'off'
   }, new GroupMessageStore(config.store?.messages, config.store && config.store.minutes * 60_000));
-  bot.imageInput = config.imageInput ?? false;
   bot.newsCommand = config.newsCommand;
   if (config.eventProbe || config.consoleProbe) bot.enableEventProbe();
   if (config.consoleProbe) {
@@ -273,16 +274,9 @@ export function createGroupBot(
       }
       return;
     }
-    const ackStarted = Date.now();
-    try {
-      await reply('正在烧脑中，请稍后...', 1);
-      logStage('qq_ack_sent', ackStarted);
-    } catch {
-      logStage('qq_ack_failed', ackStarted);
-    }
     const modelStarted = Date.now();
     let text: string;
-    const result = await answer(question, snapshot, event.questionImages, snapshot.find(message => message.id === event.message_id));
+    const result = await answer(question, snapshot, snapshot.find(message => message.id === event.message_id));
     if (result.ok) {
       text = result.text;
       logStage('model_answered', modelStarted);
@@ -290,20 +284,18 @@ export function createGroupBot(
       logStage('model_failed', modelStarted, {
         reason: result.reason, status: result.status
       });
-      text = result.reason === 'image_unavailable'
-        ? '暂时无法读取这条消息里的图片。请重新发送，或把图里的关键信息打成文字。'
-        : '暂时无法回答，请稍后重新 @ 我。';
+      text = '暂时无法回答，请稍后重新 @ 我。';
     }
     const sending = Date.now();
     try {
       const receipt = result.ok
-        ? (await replyFormatted(text, 2, config.replyFormat ?? 'markdown', sending)).receipt
-        : await reply(text, 2);
+        ? (await replyFormatted(text, 1, config.replyFormat ?? 'markdown', sending)).receipt
+        : await reply(text, 1);
       const id = typeof receipt.data?.id === 'string' && receipt.data.id ? receipt.data.id : undefined;
       if (result.ok) {
         bot.groupMessages.record({
           id: id ?? 'local:' + randomUUID(), groupId: event.group_id,
-          senderId: bot.self_id || config.appid, timestamp: Date.now(), content: text,
+          senderId: bot.self_id || config.appid, displayName: bot.selfName, timestamp: Date.now(), content: text,
           replyTo: event.message_id, mentionsBot: false, isBot: true
         });
       }
@@ -319,8 +311,6 @@ export function createGroupBot(
     const segments = Array.isArray(event.message) ? event.message : [event.message];
     const question = segments.map(s => typeof s === 'object' && s.type === 'text' ? s.data.text : '').join('').trim();
     if (!question || bot.groupMessages.hasTriggered(event.group_id, event.message_id)) return;
-    if ((event.questionImages === null || event.questionImages?.length) &&
-        !question.replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\s\u200D\uFE0F]/gu, '')) return;
     const snapshot = event.command ? [] : bot.groupMessages.snapshot(event.group_id);
     const reply = queue.enqueue(event.group_id, () => handleMessage(event, question, snapshot));
     if (!reply) {

@@ -5,6 +5,7 @@ export type GroupMessage = Readonly<{
   displayName?: string;
   timestamp: number;
   content: string;
+  attachmentText?: string;
   messageIndex?: string;
   replyTo?: string;
   replyToIndex?: string;
@@ -36,7 +37,9 @@ export class GroupMessageStore {
       if (!previous.message.isBot) {
         previous.message = Object.freeze({
           ...previous.message,
+          displayName: previous.message.displayName ?? message.displayName,
           content: previous.message.content || message.content,
+          attachmentText: previous.message.attachmentText ?? message.attachmentText,
           messageIndex: previous.message.messageIndex ?? message.messageIndex,
           replyTo: previous.message.replyTo ?? message.replyTo,
           replyToIndex: previous.message.replyToIndex ?? message.replyToIndex,

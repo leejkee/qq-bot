@@ -14,13 +14,15 @@ function load() {
 }
 const config = load();
 const conversation = createGroupConversation(
-  createCompletion(config.llm), formatSystemPrompt(config.llm.systemPrompt, config.replyFormat), undefined, config.window
+  createCompletion(config.llm), formatSystemPrompt(config.llm.systemPrompt, config.replyFormat), config.window
 );
-const bot = createGroupBot({...config, consoleProbe, imageInput: config.llm.imageInput}, conversation);
+const bot = createGroupBot({...config, consoleProbe}, conversation);
 try {
   // Await the SDK operations directly: its Session.start does not propagate async token/port failures.
   await bot.sessionManager.getAccessToken();
-  bot.self_id = (await bot.getSelfInfo()).id;
+  const self = await bot.getSelfInfo();
+  bot.self_id = self.id;
+  bot.selfName = typeof self.username === 'string' ? self.username.trim().slice(0, 64) || undefined : undefined;
   await bot.receiver.start(bot.sessionManager);
   const shutdown = async () => {
     try {

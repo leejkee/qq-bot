@@ -71,11 +71,6 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     throw new Error('LLM_WEB_SEARCH 需要 DeepSeek 官方 Chat Completions 地址');
   }
   const model = env.LLM_MODEL!.trim();
-  const imageInput = env.LLM_IMAGE_INPUT?.trim() ?? 'false';
-  if (imageInput !== 'true' && imageInput !== 'false') throw new Error('LLM_IMAGE_INPUT 需要 true 或 false');
-  if (imageInput === 'true' && (model !== 'deepseek-flash' || !isDeepSeekChatEndpoint(url))) {
-    throw new Error('LLM_IMAGE_INPUT 需要 DeepSeek 官方 Chat Completions 地址和 deepseek-flash 模型');
-  }
   const replyFormat = env.QQBOT_REPLY_FORMAT?.trim() ?? 'markdown';
   if (replyFormat !== 'markdown' && replyFormat !== 'text') throw new Error('QQBOT_REPLY_FORMAT 需要 markdown 或 text');
   const newsCommand = env.NEWSBRIEF_COMMAND?.trim().replace(/^\//, '') || 'sgn';
@@ -128,7 +123,7 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     dataDir: directory('QQBOT_DATA_DIR', './data', '/var/lib/qq-bot'),
     logDir: directory('QQBOT_LOG_DIR', './logs', '/var/log/qq-bot'),
     appid: env.BOT_APPID!.trim(), secret: env.BOT_SECRET!, sandbox: env.BOT_SANDBOX === 'true',
-    llm: {url: url.href, key: env.LLM_API_KEY!, model, webSearch: search === 'true', imageInput: imageInput === 'true', systemPrompt,
+    llm: {url: url.href, key: env.LLM_API_KEY!, model, webSearch: search === 'true', systemPrompt,
       timeoutMs: integer('LLM_REQUEST_TIMEOUT_SECONDS', 60, Math.floor(0x7fffffff / 1000)) * 1000}
   };
 }

@@ -7,19 +7,18 @@ export function isDeepSeekChatEndpoint(url: URL) {
     ['/chat/completions', '/v1/chat/completions'].includes(url.pathname);
 }
 
-function containsWebLink(message: ChatMessage | undefined) {
-  if (message?.role !== 'user' || typeof message.content !== 'string') return false;
-  const links = message.content.match(/\bhttps?:\/\/[^\s<>"“”‘’`，。！？；、]+/gi);
+function containsWebLink(text: string) {
+  const links = text.match(/\bhttps?:\/\/[^\s<>"“”‘’`，。！？；、]+/gi);
   return links?.some(link => URL.canParse(link)) ?? false;
 }
 
 export function createCompletion(config: ModelConfig, request = fetch) {
   const endpoint = URL.parse(config.url);
   const supportsReadUrl = config.model === 'deepseek-flash' && endpoint !== null && isDeepSeekChatEndpoint(endpoint);
-  return async (messages: readonly ChatMessage[]): Promise<string> => {
-    const imageInput = messages.some(message => message.role === 'user' && typeof message.content !== 'string');
-    const webSearch = config.webSearch && !imageInput;
-    const readUrl = supportsReadUrl && !imageInput && containsWebLink(messages.at(-1));
+  return async (messages: readonly ChatMessage[], currentQuestion?: string): Promise<string> => {
+    const webSearch = config.webSearch;
+    const last = messages.at(-1);
+    const readUrl = supportsReadUrl && containsWebLink(currentQuestion ?? (last?.role === 'user' ? last.content : ''));
     const tools = [];
     if (webSearch) tools.push({type: 'deepseek_web_search'});
     if (readUrl) tools.push({type: 'deepseek_read_url'});
