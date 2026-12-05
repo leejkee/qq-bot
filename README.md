@@ -2,6 +2,56 @@
 
 群成员在 QQ 客户端 @ 机器人并输入文字，机器人用当前问题和可见群聊历史调用一次模型，只发送一条关联原消息 ID 的被动回复。模型失败时改为发送一条简短提示。同群、同消息 ID 在一个进程内去重 10 分钟，重启后清空。QQ 发送失败只记录阶段。服务独立运行，无需启动 newsbrief。
 
+## TypeScript 架构
+
+实线表示运行时的调用或数据流，虚线表示启动时的模块装配。
+
+```mermaid
+flowchart TD
+    entry["index.ts · 装配模块、启动 Webhook、停机时等待回复"]
+    config["config.ts · 加载环境变量、init.config 和提示词"]
+    webhook["QQ 开放平台 · Webhook /qq/callback"]
+    groups["groups.ts · 接收群事件、识别提问和指令"]
+    store["group-messages.ts · 内存群历史、快照和触发去重"]
+    queue["group-reply-queue.ts · 同群串行、跨群并发"]
+    reply["groups.ts · 执行回复任务"]
+    conversation["conversation.ts · 组装模型消息、解析答复和图片摘要"]
+    context["context.ts · 选取群历史、生成逐行文本和当前问题"]
+    images["qq-images.ts · 校验附件地址、下载并编码本轮图片"]
+    llm["llm.ts · Chat Completions 客户端"]
+    format["qq-reply-format.ts · Markdown 和纯文本回复"]
+    probe["qq-markdown-probe.ts · Markdown 联调样例"]
+    trend["trendradar.ts · 查询 TrendRadar MCP"]
+    news["newsbrief.ts · 读取最新简报并分段"]
+    model["模型 API"]
+    qq["QQ 群消息 API"]
+
+    entry -. 读取配置 .-> config
+    entry -. 创建机器人 .-> groups
+    entry -. 创建会话处理器 .-> conversation
+    entry -. 创建模型客户端并注入会话 .-> llm
+    entry -. 按回复格式处理提示词 .-> format
+
+    webhook --> groups
+    groups -->|记录有效消息、读取快照并去重| store
+    groups -->|提取本轮图片地址| images
+    groups -->|有效提问或指令入队| queue
+    queue --> reply
+    reply -->|群内提问| conversation
+    conversation -->|群聊快照和当前问题| context
+    conversation -->|按需下载本轮图片| images
+    conversation -->|调用注入的客户端| llm
+    llm -->|提交消息并按条件启用 DeepSeek 工具| model
+    reply -->|新闻指令，优先使用已配置的 MCP| trend
+    reply -->|未配置 MCP 时读取已配置的简报| news
+    reply -->|前台调试命中探针| probe
+    reply -->|组装请求体，按需降级为纯文本| format
+    reply -->|发送关联原消息的回复| qq
+    reply -->|有摘要时回填原提问，答案发送成功后记入历史| store
+```
+
+问答在入队前取得群历史快照，队列最多并行处理四个群。帮助和新闻指令由回复任务直接处理。带图问答只向模型发送本轮图片，后续轮次通过群历史读取图片摘要。
+
 ## 本地构建
 
 安装 Node.js 22 和 pnpm 10.25.0，在本项目目录执行：
