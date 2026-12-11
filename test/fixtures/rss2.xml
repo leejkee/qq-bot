@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>Example RSS</title>
+    <link>https://publisher.example/</link>
+    <description>Example news</description>
+    <item>
+      <guid isPermaLink="false">article-1</guid>
+      <title>News with media</title>
+      <link>https://publisher.example/articles/1</link>
+      <author>news@example.test (Reporter)</author>
+      <pubDate>Sat, 12 Dec 2026 08:00:00 GMT</pubDate>
+      <description><![CDATA[<p>Short description</p><img src="/summary.png">]]></description>
+      <content:encoded><![CDATA[<p>First line</p><p>Second line</p><img src="photos/body.jpg"><img src="data:image/gif;base64,placeholder" data-src="/lazy.png"><img src="/lazy.png#duplicate"><img src="file:///etc/example"><script>script text</script>]]></content:encoded>
+      <media:content url="https://publisher.example/hero.jpg" type="image/jpeg" width="640" />
+      <media:thumbnail url="/thumb.jpg" />
+      <media:group>
+        <media:content url="/clip.mp4" type="video/mp4" duration="8">
+          <media:thumbnail url="/clip-preview.jpg" />
+        </media:content>
+        <media:content url="/group-image" medium="image" />
+      </media:group>
+      <enclosure url="/episode.mp3" type="audio/mpeg" length="1234" />
+      <enclosure url="/enclosed.png" type="image/png" />
+    </item>
+    <item>
+      <guid isPermaLink="false">article-1</guid>
+      <title>Duplicate article</title>
+      <link>https://publisher.example/articles/1</link>
+    </item>
+  </channel>
+</rss>

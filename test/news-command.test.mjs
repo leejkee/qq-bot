@@ -1,72 +1,65 @@
 import assert from 'node:assert/strict';
 import {createPrivateKey, sign} from 'node:crypto';
-import {createServer} from 'node:http';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
 import test from 'node:test';
-import {Server} from '@modelcontextprotocol/sdk/server/index.js';
-import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import {CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {openRssStore, addRssItems} from '../src/rss/store.ts';
+import {parseSteamSpecials} from '../src/rss/steam.ts';
 import {readConfig} from '../src/config.ts';
 import {createGroupBot} from '../src/groups.ts';
 
-const env={BOT_APPID:'app',BOT_SECRET:'fixture!',BOT_SANDBOX:'false',
+const env={RSS_SOURCES_FILE:resolve('rss-sources.example.json'),BOT_APPID:'app',BOT_SECRET:'fixture!',BOT_SANDBOX:'false',
   LLM_CHAT_URL:'https://model.example/chat',LLM_API_KEY:'fixture',LLM_MODEL:'model'};
 
-test('TrendRadar requires a valid MCP endpoint and reuses the configured news command', () => {
-  assert.equal(readConfig(env).trendRadar, undefined);
-  assert.throws(() => readConfig({...env, TRENDRADAR_MCP_URL: 'file:///etc'}), /TRENDRADAR_MCP_URL/);
-  const config = readConfig({...env, TRENDRADAR_MCP_URL: 'http://localhost:3333/mcp',
-    QQBOT_NEWS_COMMAND: '新闻'});
-  assert.equal(config.newsCommand, '/新闻');
-  assert.equal(config.trendRadar.url, 'http://localhost:3333/mcp');
-});
+async function isolatedConfig(t) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'bot-news-'));
+  t.after(() => rm(dataDir, {recursive: true, force: true}));
+  return readConfig({...env, QQBOT_DATA_DIR: dataDir});
+}
 
-test('the news command defaults to /sgn and can be overridden', () => {
-  assert.equal(readConfig(env).newsCommand, '/sgn');
-  assert.equal(readConfig({...env, QQBOT_NEWS_COMMAND: '/新闻'}).newsCommand, '/新闻');
-  assert.throws(() => readConfig({...env, QQBOT_NEWS_COMMAND: 'news more'}), /QQBOT_NEWS_COMMAND/);
-  assert.throws(() => readConfig({...env, QQBOT_NEWS_COMMAND: '/help'}), /QQBOT_NEWS_COMMAND/);
-});
-
-test('/sgn queries TrendRadar and never calls the model', async t => {
-  const calls = [];
-  const reader = createServer(async (request, response) => {
-    const mcp = new Server({name: 'trendradar-fixture', version: '1.0.0'}, {capabilities: {tools: {}}});
-    const transport = new StreamableHTTPServerTransport({sessionIdGenerator: undefined, enableJsonResponse: true});
-    mcp.setRequestHandler(CallToolRequestSchema, async ({params}) => {
-      calls.push(params);
-      const result = calls.length === 1
-        ? {success: true, data: [{title: '商店折扣', feed_name: 'Steam', url: 'https://store.steampowered.com/'}]}
-        : {success: false, error: {code: 'DATA_NOT_FOUND'}};
-      const serialized = JSON.stringify(result);
-      return {content: [{type: 'text', text: serialized}],
-        ...(calls.length === 1 ? {structuredContent: {result: serialized}} : {})};
-    });
-    response.once('close', () => void mcp.close());
-    await mcp.connect(transport);
-    await transport.handleRequest(request, response);
-  });
-  await new Promise((resolve, reject) => {
-    reader.once('error', reject);
-    reader.listen(0, '127.0.0.1', resolve);
-  });
-  t.after(() => new Promise(resolve => reader.close(resolve)));
-  const config = readConfig({...env,
-    TRENDRADAR_MCP_URL: `http://127.0.0.1:${reader.address().port}/mcp`,
-    TRENDRADAR_RSS_FEED: 'steam-cn-specials'});
+test('/news reads only recent items in the selected topic across local stores', async t => {
+  const config = await isolatedConfig(t);
+  const ai = config.rssSources.filter(s => s.category === 'ai');
+  assert.equal(ai.length, 4);
+  assert.ok(config.rssSources.every(s => s.enabled && !s.targetGroups.length));
+  for (const [i, source] of [ai[0], ai[1], config.rssSources.find(s => s.category === 'science')].entries()) {
+    const store = await openRssStore(config.dataDir, source.id);
+    const items = Array.from({length: 6}, (_, n) => ({
+      key: String(n), title: source.name + n, publishedAt: new Date(Date.now() - (n * 100 + i + 1) * 1000).toISOString(),
+      link: 'https://news.example/' + (n === 0 ? 'shared' : i + '-' + n), text: '', html: '', imageUrls: [], media: []
+    }));
+    items.push({...items[0], key:'old', link: 'https://news.example/old', title:'过期条目', publishedAt:'2000-01-01T00:00:00Z'});
+    addRssItems(store.records, items, source);
+    await store.save();
+  }
   const {bot, post, sent, asked} = await openBot(t, config);
-  await post('removed', '/news');
-  assert.equal(sent.length, 0);
-  await post('rss', '/sgn');
-  await post('rss', '<@!self> /sgn', 'GROUP_AT_MESSAGE_CREATE');
+  await post('ai', '<@!self> /news AI', 'GROUP_AT_MESSAGE_CREATE');
   await Promise.all(bot.pendingReplies);
-  assert.deepEqual(sent[0][1], {msg_id: 'rss', msg_seq: 1, msg_type: 0,
-    content: 'TrendRadar · 最近 7 天 RSS\n\n1. [Steam] 商店折扣\nhttps://store.steampowered.com/'});
-  await post('empty', '/sgn');
-  await Promise.all(bot.pendingReplies);
-  assert.equal(sent[1][1].content, 'TrendRadar 暂无可用新闻。');
-  assert.deepEqual(calls, Array(2).fill({name: 'get_latest_rss',
-    arguments: {feeds: ['steam-cn-specials'], days: 7, limit: 5}}));
+  const reply = sent[0][1].content;
+  assert.match(reply, /^AI 资讯 · 最近 7 天/);
+  assert.match(reply, /OpenAI1/);
+  assert.match(reply, /Google DeepMind1/);
+  assert.equal(reply.match(/https:\/\/news.example\/shared/g)?.length, 1);
+  assert.equal(reply.match(/^\d+\./gm)?.length, 5);
+  assert.doesNotMatch(reply, /过期条目|ScienceDaily/);
   assert.deepEqual(asked, []);
+});
+
+test('Steam adapter preserves regional deal filters, discount price and repeat offers', () => {
+  const now = new Date('2026-05-01T00:00:00Z');
+  const deal = {id: 10, type: 0, currency: 'CNY', discounted: true, name: 'Game', original_price: 6000,
+    final_price: 3000, discount_percent: 50, discount_expiration: now.valueOf() / 1000 + 86400};
+  const parse = items => parseSteamSpecials(Buffer.from(JSON.stringify({specials: {items}})), now);
+  const items = parse([deal, {...deal, currency:'USD'}, {...deal, id:2138330}, {...deal, discount_expiration:1}]);
+  assert.equal(items.length, 1);
+  assert.match(items[0].title, /¥30.00（-50%）/);
+  assert.match(items[0].text, /原价 ¥60.00/);
+  const records = [];
+  const source = readConfig(env).rssSources.find(s => s.format === 'steam-specials');
+  assert.equal(addRssItems(records, items, source), 1);
+  assert.equal(addRssItems(records, items, source), 0);
+  assert.equal(addRssItems(records, parse([{...deal, discount_expiration: deal.discount_expiration + 86400}]), source), 1);
 });
 
 async function openBot(t, config) {
@@ -90,7 +83,7 @@ async function openBot(t, config) {
   const key=createPrivateKey({format:'der',type:'pkcs8',key:Buffer.concat([
     Buffer.from('302e020100300506032b657004220420','hex'),Buffer.from(env.BOT_SECRET.repeat(4))
   ])});
-  async function post(id,content='/sgn',type='GROUP_MESSAGE_CREATE',valid=true) {
+  async function post(id,content,type='GROUP_MESSAGE_CREATE',valid=true) {
     const body=JSON.stringify({op:0,t:type,d:{id,group_openid:'group',author:{member_openid:'member'},content}});
     const signature=sign(null,Buffer.from('123'+(valid ? body : 'invalid')),key).toString('hex');
     const reply=await fetch('http://127.0.0.1:'+server.address().port+'/qq/callback',{
@@ -102,33 +95,42 @@ async function openBot(t, config) {
   return {bot, post, sent, asked, logs};
 }
 
-test('/help lists /sgn and replies once without calling the model', async t => {
+test('/help and /news list the topic commands without calling the model', async t => {
   const {bot, post, sent, asked} = await openBot(t, readConfig(env));
   await post('help', '/help');
   await post('help', '<@!self> /help', 'GROUP_AT_MESSAGE_CREATE');
   await post('mentioned-help', '<@!self> /help', 'GROUP_AT_MESSAGE_CREATE');
   await Promise.all(bot.pendingReplies);
-  assert.deepEqual(sent.map(([, reply]) => reply), ['help', 'mentioned-help'].map(msg_id => ({
-    msg_id, msg_seq: 1, msg_type: 0,
-    content: '命令使用帮助\n/help — 查看命令帮助\n/sgn — 本周 Steam 折扣一览'
-  })));
+  assert.deepEqual(sent.map(([, reply]) => reply.msg_id), ['help', 'mentioned-help']);
+  await post('menu', '/news');
+  await post('unknown', '<@!self> /news constructor', 'GROUP_AT_MESSAGE_CREATE');
+  await post('extra', '<@!self> /news ai extra', 'GROUP_AT_MESSAGE_CREATE');
+  await Promise.all(bot.pendingReplies);
+  const replies = Object.fromEntries(sent.map(([, reply]) => [reply.msg_id, reply.content]));
+  assert.doesNotMatch(replies.help, /\/sgn/);
+  for (const topic of ['steam', 'jandan', 'ai', 'engineering', 'science', 'medicine']) {
+    assert.ok(replies.help.includes(`/news ${topic} —`));
+    assert.ok(replies.menu.includes(`/news ${topic} —`));
+  }
+  assert.match(replies.unknown, /^未知资讯主题/);
+  assert.match(replies.extra, /^未知资讯主题/);
   assert.deepEqual(asked, []);
 });
 
-test('signed group news commands report missing TrendRadar configuration without calling the model', async t => {
-  const {bot, post, sent, asked, logs} = await openBot(t, readConfig(env));
-  await post('bad','/sgn','GROUP_AT_MESSAGE_CREATE',false);
-  await post('private','/sgn','C2C_MESSAGE_CREATE');
-  await post('other-mention','<@!other> /sgn');
-  await post('prefix','/sgn extra');
+test('signed group news commands report empty local stores without calling the model', async t => {
+  const {bot, post, sent, asked, logs} = await openBot(t, await isolatedConfig(t));
+  await post('bad','/news steam','GROUP_AT_MESSAGE_CREATE',false);
+  await post('private','/news steam','C2C_MESSAGE_CREATE');
+  await post('other-mention','<@!other> /news steam');
+  await post('prefix','/newsletter steam');
   assert.equal(sent.length, 0);
-  await post('one','/sgn');
-  await post('one','<@!self> /sgn','GROUP_AT_MESSAGE_CREATE');
-  await post('two','<@!self> /sgn','GROUP_AT_MESSAGE_CREATE');
+  await post('one','/news steam');
+  await post('one','<@!self> /news steam','GROUP_AT_MESSAGE_CREATE');
+  await post('two','<@!self> /news steam','GROUP_AT_MESSAGE_CREATE');
   await Promise.all(bot.pendingReplies);
   assert.deepEqual(sent, [
-    ['/v2/groups/group/messages', {msg_id: 'one', msg_seq: 1, msg_type: 0, content: '尚未配置 TrendRadar。'}],
-    ['/v2/groups/group/messages', {msg_id: 'two', msg_seq: 1, msg_type: 0, content: '尚未配置 TrendRadar。'}]
+    ['/v2/groups/group/messages', {msg_id: 'one', msg_seq: 1, msg_type: 0, content: '该主题近 7 天暂无已采集的新闻。'}],
+    ['/v2/groups/group/messages', {msg_id: 'two', msg_seq: 1, msg_type: 0, content: '该主题近 7 天暂无已采集的新闻。'}]
   ]);
   assert.equal(asked.length, 0);
   assert.ok(!bot.groupMessages.snapshot('group').some(message => ['one', 'two'].includes(message.id) || message.isBot));

@@ -20,9 +20,13 @@ CONTEXT_MAX_MESSAGES=10
 CONTEXT_WINDOW_MINUTES=5
 CONTEXT_HISTORY_TOKENS=1500
 
-# 配置 MCP 地址后，/sgn 查询 TrendRadar 最新热榜。
-# TRENDRADAR_MCP_URL=http://127.0.0.1:3333/mcp
-# 可选 RSS 源 ID，设置后查询该源近 7 天的数据。
-# TRENDRADAR_RSS_FEED=steam-cn-specials
-# 可选：与 QQ 开放平台一致的新闻指令名，默认 sgn。
-# QQBOT_NEWS_COMMAND=sgn
+# 每群超过缓存有效期后保留的最近消息数，设为 0 可关闭保留。
+# GROUP_STORE_RETAIN_MESSAGES=3
+
+# RSS 默认关闭。要启用，将 rss-sources.example.json 复制为 rss-sources.json，
+# 并在实际运行的 init.config 中取消下一项注释；修改后重启 Bot。
+# 相对路径从 QQBOT_CONFIG_DIR 解析：本地默认 ./config/，标准生产部署默认 /etc/qq-bot/。
+# 也可以填写运行账号可读的绝对路径。
+# 在 JSON 的 topics 中配置 /news 主题、查询与推送模板、图片策略及 sources。
+# 来源 targetGroups 留空数组时仅采集供查询，填入群事件的 group_openid 后主动推送。
+# RSS_SOURCES_FILE=rss-sources.json

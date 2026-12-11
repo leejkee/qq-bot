@@ -21,7 +21,13 @@ flowchart TD
     llm["llm.ts · Chat Completions 客户端"]
     format["qq-reply-format.ts · Markdown 和纯文本回复"]
     probe["qq-markdown-probe.ts · Markdown 联调样例"]
-    trend["trendradar.ts · 查询 TrendRadar MCP"]
+    news["rss/news.ts · 按主题查询本地采集记录"]
+    rss["rss/service.ts · 定时采集和投递 RSS"]
+    rssConfig["rss/config.ts · 读取订阅 JSON 并校验主题与来源"]
+    rssText["rss/template.ts · 校验并渲染纯文本模板"]
+    rssParser["rss/parser.ts · 保留正文与媒体资源"]
+    rssState["rss/store.ts · 采集记录与投递进度"]
+    rssSender["qq-rss-push.ts · QQ 群文字与图片推送"]
     model["模型 API"]
     qq["QQ 群消息 API"]
 
@@ -30,6 +36,7 @@ flowchart TD
     entry -. 创建会话处理器 .-> conversation
     entry -. 创建模型客户端并注入会话 .-> llm
     entry -. 按回复格式处理提示词 .-> format
+    entry -. 启用时启动定时任务 .-> rss
 
     webhook --> groups
     groups -->|记录有效消息、读取快照并去重| store
@@ -41,7 +48,16 @@ flowchart TD
     conversation -->|按需下载本轮图片| images
     conversation -->|调用注入的客户端| llm
     llm -->|提交消息并按条件启用 DeepSeek 工具| model
-    reply -->|新闻指令| trend
+    reply -->|新闻指令| news
+    config --> rssConfig
+    rssConfig --> rssText
+    news --> rssText
+    rss --> rssText
+    news --> rssState
+    rss -->|解析 Feed| rssParser
+    rss -->|记录条目和投递进度| rssState
+    rss -->|待发文字和图片| rssSender
+    rssSender -->|上传图片并主动发送| qq
     reply -->|前台调试命中探针| probe
     reply -->|组装请求体，按需降级为纯文本| format
     reply -->|发送关联原消息的回复| qq
@@ -73,21 +89,80 @@ pnpm build
 
 ## QQ 群新闻指令
 
-发送 `/help` 可查看命令帮助，其中 `/sgn` 对应「本周 Steam 折扣一览」。如果希望从 QQ 群聊指令面板发送 `/help`，在 QQ 开放平台的群聊场景添加该命令。
+发送 `/help` 查看帮助，发送 `/news` 查看资讯主题，带主题参数即可查询。例如 `/news steam` 查询 Steam 国区折扣。
 
-在 QQ 开放平台的「高级设置 → 菜单与指令 → 群聊场景」启用 `/sgn`。在 `init.config` 中可用 `QQBOT_NEWS_COMMAND` 配置其他名称，与开放平台保持一致。
+在 QQ 开放平台的「高级设置 → 菜单与指令 → 群聊场景」添加 `/news` 和 `/help`。如果只订阅群内 @ 事件，手动查询时在命令前 @ 机器人，例如 `@机器人 /news science`。
 
-在 TrendRadar 仓库的 `docker/` 目录执行 `docker compose up -d trendradar trendradar-mcp`，让抓取服务和 MCP 服务共享 `output/`。同机部署时，在 QQ Bot 的 `init.config` 中添加：
+主题来自启动时加载的 JSON。示例清单包含以下 6 个主题、13 个来源。查询合并同一主题下已启用来源的本地记录，按时间倒序返回近 7 天最多 5 条，文字由该主题的查询模板决定。首次采集完成前可能返回暂无新闻。
 
-```dotenv
-TRENDRADAR_MCP_URL=http://127.0.0.1:3333/mcp
-# 可选，填写已配置并抓取的 RSS 源 ID，例如 steam-cn-specials
-# TRENDRADAR_RSS_FEED=steam-cn-specials
-```
+| 命令参数 | 来源 |
+| --- | --- |
+| `steam` | Steam 商店国区精选特惠，Bot 直接读取商店 JSON 并过滤过期优惠 |
+| `jandan` | RSSHub 的煎蛋无聊图热榜 |
+| `ai` | OpenAI、Google DeepMind、Hugging Face、MIT Technology Review AI |
+| `engineering` | IEEE Spectrum、MIT Engineering |
+| `science` | ScienceDaily、Phys.org、Quanta Magazine |
+| `medicine` | Medical Xpress、ScienceDaily Health |
 
-重启 QQ Bot 后发送 `/sgn` 或配置的指令。TrendRadar 默认读取最新热榜，填写 RSS 源 ID 后读取该源近 7 天的数据。结果最多 5 条，以纯文本回复。查询不调用模型，也不会触发新的抓取。省略 MCP 地址时，机器人会提示尚未配置 TrendRadar。
+菜单只显示至少有一个启用来源的主题。新增主题后，`/help` 和 `/news` 会使用 JSON 中的名称。
 
 [QQ 开放平台指令配置](https://github.com/tencent-connect/bot-docs/blob/main/docs/README.md#912-指令配置)
+
+## RSS 配置与定时群推送
+
+RSS 默认关闭。**升级前依赖内置清单的部署，需要显式配置文件路径才能继续采集。**
+
+1. 复制项目根目录的 [rss-sources.example.json](rss-sources.example.json) 为自己的 `rss-sources.json`。本地默认放在 `./config/`，标准 systemd 部署默认放在 `/etc/qq-bot/`。
+2. 在实际使用的 `init.config` 中加入 `RSS_SOURCES_FILE=rss-sources.json`。开发环境编辑项目根目录的文件，标准生产部署编辑 `/opt/qq-bot/init.config`。相对路径从 `QQBOT_CONFIG_DIR` 解析，也可填写运行账号可读的绝对路径。
+3. 按主题设置展示方式，再填写来源。只需群内查询时，保留示例中的空 `targetGroups`。需要主动推送时，填写群 Webhook 事件中的 `d.group_openid`，并确认机器人已获得群内主动发言权限。
+4. 重启 Bot。用 `@机器人 /news` 检查菜单，用 `@机器人 /news jandan` 查询指定主题。标准部署可用 `bash deploy/start.sh logs` 查看日志。`rss_collected` 表示来源采集成功。文件无法读取、JSON 或字段无效时，本次启动停用整个 RSS 模块，日志 `rss_config_failed` 包含文件路径和原因；群聊问答仍可使用。
+
+下面的完整清单每 30 分钟采集煎蛋。手动查询只列标题和链接。填入实际群 OpenID 后，每轮向该群最多推送一条，每条先发文字，再发最多三张图片。
+
+```json
+{
+  "topics": [
+    {
+      "id": "jandan",
+      "name": "煎蛋无聊图",
+      "query": { "template": "{index}. {title}\n{link}" },
+      "push": { "template": "{title}\n来源：{source}\n{link}", "images": "all", "maxImages": 3 },
+      "sources": [
+        {
+          "id": "jandan-top",
+          "name": "煎蛋无聊图热榜",
+          "type": "feed",
+          "url": "https://rsshub.app/jandan/top",
+          "targetGroups": ["YOUR_GROUP_OPENID"],
+          "pollMinutes": 30,
+          "pushLimit": 1
+        }
+      ]
+    }
+  ]
+}
+```
+
+| 设置 | 用法 |
+| --- | --- |
+| 主题 `id`、`name`、`sources` | 命令参数、菜单显示名称、订阅源数组。主题 ID 和来源 ID 分别唯一，以小写字母或数字开头，可包含下划线和连字符，最多 64 个字符 |
+| 主题 `query.template` | 每条查询结果的纯文本格式。默认显示序号、来源、标题和原文链接 |
+| 主题 `push.template` | 每条主动推送的纯文本格式。默认显示标题、摘要、来源和原文链接 |
+| 主题 `push.images`、`push.maxImages` | `none` 仅发文字（默认），`first` 发首图，`all` 按提取顺序发图。图片上限默认 3，范围 0 至 10。无图时只发文字，原始图片 URL 始终保留 |
+| 来源 `id`、`name`、`url`、`type` | 记录标识、显示名称、HTTP(S) 订阅地址、解析方式。`type` 默认 `feed`，自动识别 RSS 和 Atom。Steam 商店特惠 JSON 使用 `steam-specials` |
+| 来源 `enabled`、`pollMinutes` | 默认启用。启动时立即采集，每轮采集和投递后等待 1 至 1440 分钟，默认 30 |
+| 来源 `targetGroups`、`pushLimit` | 目标群 OpenID 数组，省略或填 `[]` 表示仅采集。每轮每群最多尝试投递的条目数为 1 至 20，默认 3 |
+| 来源 `allowPrivateOrigin` | 自建内网 RSSHub 时可设为 `true`，仅放行该来源的协议、主机和端口。默认关闭 |
+
+模板支持 `{title}`、`{summary}`（最多 350 字的纯文本）、`{source}`、`{author}`、`{publishedAt}`、`{link}`。查询模板还支持 `{index}`。JSON 字符串用 `\n` 换行。若一行的字段全部缺失，整行省略，例如没有作者时会省略 `作者：{author}`。整段为空时回退到条目标题。
+
+要停用 RSS，可注释路径或使用 `{"topics":[]}`。旧版来源数组仍可显式加载，按 `category` 分组并以分类值作主题名，继续使用原有图片上限。迁移到新结构时保留来源 `id` 即可沿用已有采集记录和投递进度。已入队条目继续使用入队时的图片数量。
+
+采集保留 HTML、纯文本、GUID、链接、作者、时间及媒体 URL。每个源的采集记录和逐群投递进度保存在 `QQBOT_DATA_DIR/rss/`，生产默认 `/var/lib/qq-bot/rss/`。首次采集也会投递已有条目，每轮按上限发送。新增目标群从后续采集到的新条目开始接收。定时推送和群内查询共享这些采集记录。
+
+投递时先发送模板生成的文字，再按策略发送图片。图片按需从源读取并通过 QQ 富媒体接口上传，图片字节在内存中使用。失败后下一轮继续，已确认成功的文字和图片会跳过。单张图片连续失败 3 次后跳过该图并记录日志。若 QQ 已接受请求但本地还没来得及保存回执就中断，恢复时可能重复发送该部分。
+
+日志事件包括 `rss_collected`、`rss_collect_failed`、`rss_pushed`、`rss_push_failed` 和 `rss_image_skipped`。启用定时推送前，请先用测试群确认主动发言和图片上传可用。
 
 ## 部署到 Debian VPS
 
@@ -124,7 +199,7 @@ TRENDRADAR_MCP_URL=http://127.0.0.1:3333/mcp
 
 语音、视频、文件和卡片以类型占位发给模型。有摘要的历史图片用 `[图片摘要：…]` 表示，其他历史图片用 `[图片]` 表示。正文和昵称里的换行会转义在对应行内。只收到附件且没有提问文字时，机器人只记入历史。
 
-在 `init.config` 中设置以下正整数，重启进程生效。
+在 `init.config` 中设置以下整数，重启进程生效。
 
 | 参数 | 默认值 | 作用 |
 | --- | --- | --- |
@@ -133,6 +208,7 @@ TRENDRADAR_MCP_URL=http://127.0.0.1:3333/mcp
 | `CONTEXT_HISTORY_TOKENS` | 1500 | 历史预算，上限 100000。按历史文本的 UTF-8 字节数估算，长记录可截短 |
 | `GROUP_STORE_MAX_MESSAGES` | 200 | 每群缓存条数，上限 2000 |
 | `GROUP_STORE_TTL_MINUTES` | 60 | 从接收时算起的缓存有效分钟数，上限 1440 |
+| `GROUP_STORE_RETAIN_MESSAGES` | 3 | 每群超过有效期仍保留的最近消息数，按接收顺序计算。设为 0 时全部按有效期过期，上限为每群缓存条数。仅影响缓存，模型上下文仍受自身窗口限制 |
 
 ### 当前提问的图片输入
 

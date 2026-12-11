@@ -24,7 +24,11 @@ type GroupHistory = {
 };
 
 export class GroupMessageStore {
-  constructor(private readonly messageLimit = 200, private readonly messageTtl = 60 * 60_000) {}
+  constructor(
+    private readonly messageLimit = 200,
+    private readonly messageTtl = 60 * 60_000,
+    private readonly retainedMessages = 3
+  ) {}
   private readonly groups = new Map<string, GroupHistory>();
   private cleanup?: NodeJS.Timeout;
 
@@ -55,20 +59,22 @@ export class GroupMessageStore {
       const oldest = messages.keys().next();
       if (!oldest.done) messages.delete(oldest.value);
     }
-    this.scheduleCleanup();
+    if (messages.size > this.retainedMessages) this.scheduleCleanup();
   }
 
   snapshot(groupId: string): GroupSnapshot {
-    const now = Date.now();
-    const entries = this.groups.get(groupId)?.messages.values() ?? [];
-    return Object.freeze(Array.from(entries)
-      .filter(entry => entry.receivedAt + this.messageTtl > now)
-      .map(entry => entry.message));
+    const messages = this.groups.get(groupId)?.messages;
+    if (!messages) return Object.freeze([]);
+    this.removeExpiredMessages(messages, Date.now());
+    return Object.freeze(Array.from(messages.values(), entry => entry.message));
   }
 
   recordImageSummary(trigger: GroupMessage, imageSummary: string) {
-    const entry = this.groups.get(trigger.groupId)?.messages.get(trigger.id);
-    if (!entry || entry.receivedAt + this.messageTtl <= Date.now() || entry.message.isBot ||
+    const messages = this.groups.get(trigger.groupId)?.messages;
+    if (!messages) return;
+    this.removeExpiredMessages(messages, Date.now());
+    const entry = messages.get(trigger.id);
+    if (!entry || entry.message.isBot ||
         entry.message.senderId !== trigger.senderId || entry.message.timestamp !== trigger.timestamp) return;
     entry.message = Object.freeze({...entry.message, imageSummary});
   }
@@ -92,20 +98,29 @@ export class GroupMessageStore {
     return history;
   }
 
+  private removeExpiredMessages(messages: GroupHistory['messages'], now: number) {
+    let remaining = messages.size - this.retainedMessages;
+    for (const [id, entry] of messages) {
+      if (remaining <= 0) break;
+      remaining--;
+      if (entry.receivedAt + this.messageTtl <= now) messages.delete(id);
+    }
+  }
+
   private scheduleCleanup() {
     this.cleanup ??= setTimeout(() => {
       this.cleanup = undefined;
       const now = Date.now();
+      let needsCleanup = false;
       for (const [groupId, {messages, triggers}] of this.groups) {
-        for (const [id, entry] of messages) {
-          if (entry.receivedAt + this.messageTtl <= now) messages.delete(id);
-        }
+        this.removeExpiredMessages(messages, now);
         for (const [id, expiry] of triggers) {
           if (expiry <= now) triggers.delete(id);
         }
         if (!messages.size && !triggers.size) this.groups.delete(groupId);
+        if (messages.size > this.retainedMessages || triggers.size) needsCleanup = true;
       }
-      if (this.groups.size) this.scheduleCleanup();
+      if (needsCleanup) this.scheduleCleanup();
     }, 60_000).unref();
   }
 }

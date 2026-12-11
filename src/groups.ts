@@ -3,13 +3,15 @@ import type { Config } from './config.js';
 import type { GroupConversation } from './conversation.js';
 import { GroupMessageStore, type GroupSnapshot } from './group-messages.js';
 import { GroupReplyQueue } from './group-reply-queue.js';
-import { readTrendRadar } from './trendradar.js';
+import {readNews} from './rss/news.js';
 import { readQuestionImageUrls } from './qq-images.js';
 import { groupReplyBody, isMarkdownRejection, MarkdownRejected, markdownToText, type ReplyFormat } from './qq-reply-format.js';
 import { markdownBasicProbe, markdownLinkProbe, markdownProbe } from './qq-markdown-probe.js';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 
-type GroupQuestionEvent = GroupMessageEvent & {command?: 'help' | 'news'; questionImages?: readonly string[] | null};
+type GroupCommand = {kind: 'help'} | {kind: 'news'; topic: string};
+type GroupQuestionEvent = GroupMessageEvent & {command?: GroupCommand; questionImages?: readonly string[] | null};
+
 
 function readIsYou(mention: unknown): boolean | null {
   if (mention && typeof mention === 'object' && 'is_you' in mention && typeof mention.is_you === 'boolean') {
@@ -36,13 +38,19 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
   private probeKey?: Buffer;
   selfName?: string;
   imageInput = false;
-  newsCommand?: string;
   enableEventProbe() {
     this.probeKey = randomBytes(32);
   }
   readonly pendingReplies = new Set<Promise<void>>();
   constructor(options: ConstructorParameters<typeof Bot<ReceiverMode.WEBHOOK>>[0], readonly groupMessages = new GroupMessageStore()) {
     super(options);
+  }
+  async postGroupMessage(groupId: string, body: object, signal?: AbortSignal) {
+    const response = await this.request.post(`/v2/groups/${encodeURIComponent(groupId)}/messages`, body, {signal});
+    // The SDK resolves some error responses as a bare payload.
+    const code = response.data?.code ?? (response.status === undefined ? (response as {code?: unknown}).code : undefined);
+    if (typeof code === 'number' && code !== 0) throw new Error(`QQ reply failed with code(${code})`);
+    return response;
   }
   override dispatchEvent(type: string, packet: DataPacket) {
     // SDK 1.2.3 maps both GROUP_MESSAGE_CREATE and GROUP_AT_MESSAGE_CREATE to message.group.
@@ -76,7 +84,12 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
     const rawContent = typeof data.content === 'string' ? data.content.trim() : '';
     const content = rawContent.replace(/<@!?[^<>\s]+>/g, '').trim();
     const commandText = mentionsBot ? content : rawContent;
-    const command = commandText === '/help' ? 'help' : commandText === this.newsCommand ? 'news' : undefined;
+    let command: GroupCommand | undefined;
+    if (commandText === '/help') {
+      command = {kind: 'help'};
+    } else if (/^\/news(?:\s|$)/.test(commandText)) {
+      command = {kind: 'news', topic: commandText.slice('/news'.length).trim().toLowerCase()};
+    }
     if (command) {
       super.dispatchEvent(type, {...packet, d: {
         id: data.id, group_id: group, content, author, timestamp: data.timestamp, mentions: [], command
@@ -120,15 +133,19 @@ function replyErrorCode(error: unknown) {
 }
 
 export function createGroupBot(
-  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'newsCommand' | 'trendRadar'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
+  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'rssSources' | 'dataDir'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
   answer: GroupConversation
 ) {
+  const sources = (config.rssSources ?? []).filter(source => source.enabled);
+  const topics = new Map(sources.map(source => [source.category.toLowerCase(), source.topicName]));
+  const newsTopics = [...topics].map(([id, name]) => `/news ${id} — ${name}`);
+  if (!newsTopics.length) newsTopics.push('暂无启用的资讯主题。');
   const bot = new GroupBot({
     appid: config.appid, secret: config.secret, sandbox: config.sandbox, removeAt: true,
     intents: ['GROUP_AND_C2C_EVENT'], mode: ReceiverMode.WEBHOOK, port: 3000, path: '/qq/callback',
     logLevel: 'off'
-  }, new GroupMessageStore(config.store?.messages, config.store && config.store.minutes * 60_000));
-  bot.newsCommand = config.newsCommand;
+  }, new GroupMessageStore(config.store?.messages, config.store && config.store.minutes * 60_000,
+    config.store?.retainedMessages));
   bot.imageInput = config.imageInput ?? false;
   if (config.eventProbe || config.consoleProbe) bot.enableEventProbe();
   if (config.consoleProbe) {
@@ -198,11 +215,7 @@ export function createGroupBot(
         content_bytes: Buffer.byteLength(content), has_newlines: /[\r\n]/.test(content),
         has_mention_markup: /<qqbot-at-|<@/i.test(content)
       });
-      const response = await bot.request.post(`/v2/groups/${encodeURIComponent(event.group_id)}/messages`, body);
-      // The SDK resolves some error responses as a bare payload.
-      const code = response.data?.code ?? (response.status === undefined ? (response as {code?: unknown}).code : undefined);
-      if (typeof code === 'number' && code !== 0) throw new Error(`QQ reply failed with code(${code})`);
-      return response;
+      return bot.postGroupMessage(event.group_id, body);
     };
     const replyFormatted = async (text: string, sequence: number, format: ReplyFormat, since: number) => {
       try {
@@ -213,30 +226,30 @@ export function createGroupBot(
         return reply(markdownToText(text), sequence);
       }
     };
-    if (event.command === 'help') {
-      const commands = ['命令使用帮助', '/help — 查看命令帮助'];
-      if (config.newsCommand) commands.push(`${config.newsCommand} — 本周 Steam 折扣一览`);
+    if (event.command?.kind === 'help') {
+      const commands = ['命令使用帮助', '/help — 查看命令帮助', '/news — 列出资讯主题'];
       try {
-        await reply(commands.join('\n'), 1);
+        await reply([...commands, '', ...newsTopics].join('\n'), 1);
         logStage('qq_help_replied', started);
       } catch (error) {
         logStage('qq_help_reply_failed', started, {qq_code: replyErrorCode(error)});
       }
       return;
     }
-    if (event.command === 'news') {
-      logStage('qq_news_requested', started);
+    if (event.command?.kind === 'news') {
+      const {topic} = event.command;
       try {
-        if (!config.trendRadar) {
-          await reply('尚未配置 TrendRadar。', 1);
-          logStage('qq_news_replied', started, {result: 'unconfigured'});
+        if (!topics.has(topic)) {
+          const heading = topic ? '未知资讯主题，请从以下命令中选择' : '资讯主题';
+          await reply([heading, ...newsTopics].join('\n'), 1);
           return;
         }
-        const result = await readTrendRadar(config.trendRadar);
+        logStage('qq_news_requested', started, {topic});
+        const result = await readNews(topic, sources, config.dataDir ?? './data');
         await reply(result.kind === 'ok' ? result.message
-          : result.kind === 'empty' ? 'TrendRadar 暂无可用新闻。'
-          : '暂时无法读取 TrendRadar，请稍后再试。', 1);
-        logStage('qq_news_replied', started, {source: 'trendradar', result: result.kind});
+          : result.kind === 'empty' ? '该主题近 7 天暂无已采集的新闻。'
+          : '暂时无法读取本地 RSS 记录，请稍后再试。', 1);
+        logStage('qq_news_replied', started, {source: 'rss', topic, result: result.kind});
       } catch (error) {
         logStage('qq_news_reply_failed', started, {qq_code: replyErrorCode(error)});
       }

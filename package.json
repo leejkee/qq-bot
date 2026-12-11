@@ -17,8 +17,11 @@
     "probe": "node --env-file=.env --import tsx src/index.ts --console-probe"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "qq-official-bot": "1.2.3"
+    "cheerio": "1.1.2",
+    "feedparser": "2.6.1",
+    "ipaddr.js": "^2.5.0",
+    "qq-official-bot": "1.2.3",
+    "undici": "^7.30.5"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

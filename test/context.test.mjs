@@ -3,9 +3,47 @@ import test from 'node:test';
 import {buildContext} from '../src/context.ts';
 import {readConfig} from '../src/config.ts';
 import {createGroupBot} from '../src/groups.ts';
+import {GroupMessageStore} from '../src/group-messages.ts';
 import {createGroupConversation} from '../src/conversation.ts';
 import {createCompletion} from '../src/llm.ts';
 import {downloadQuestionImage} from '../src/qq-images.ts';
+
+test('群缓存过期后按接收顺序保留每群最近三条消息', t => {
+  const hour = 60 * 60_000;
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: 0});
+  const store = new GroupMessageStore();
+  const record = (id, groupId = 'group') => store.record({id, groupId, senderId: 'member',
+    timestamp: 0, content: id, mentionsBot: false, isBot: false});
+  for (const id of ['a', 'b', 'c', 'd']) record(id);
+  record('other', 'other-group');
+  t.mock.timers.tick(hour - 1);
+  assert.deepEqual(store.snapshot('group').map(message => message.id), ['a', 'b', 'c', 'd']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(store.snapshot('group').map(message => message.id), ['b', 'c', 'd']);
+  assert.deepEqual(store.snapshot('other-group').map(message => message.id), ['other']);
+  record('e');
+  assert.deepEqual(store.snapshot('group').map(message => message.id), ['c', 'd', 'e']);
+});
+
+test('群缓存保留数量通过机器人配置生效，并受缓存上限约束', t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: 0});
+  const env = {BOT_APPID: 'app', BOT_SECRET: 'fixture', BOT_SANDBOX: 'true',
+    LLM_CHAT_URL: 'https://example.invalid/chat', LLM_API_KEY: 'fixture', LLM_MODEL: 'test',
+    GROUP_STORE_MAX_MESSAGES: '2', GROUP_STORE_TTL_MINUTES: '1'};
+  assert.equal(readConfig(env).store.retainedMessages, 2);
+  assert.throws(() => readConfig({...env, GROUP_STORE_RETAIN_MESSAGES: '3'}), /GROUP_STORE_RETAIN_MESSAGES/);
+  for (const retain of [0, 1]) {
+    const config = readConfig({...env, GROUP_STORE_RETAIN_MESSAGES: String(retain)});
+    const bot = createGroupBot(config, async () => assert.fail('普通群消息不应触发模型'));
+    for (const id of ['a', 'b', 'c']) {
+      bot.dispatchEvent('GROUP_MESSAGE_CREATE', {d: {id, group_openid: 'group',
+        author: {member_openid: 'member'}, content: id}});
+    }
+    assert.deepEqual(bot.groupMessages.snapshot('group').map(message => message.id), ['b', 'c']);
+    t.mock.timers.tick(60_000);
+    assert.deepEqual(bot.groupMessages.snapshot('group').map(message => message.id), retain ? ['c'] : []);
+  }
+});
 
 test('群聊窗口按引用优先级裁剪，过滤其他群、过期和超条数的消息', () => {
   const trigger = {id: 'current', groupId: 'group', senderId: 'private-id', displayName: '小明',
