@@ -3,7 +3,6 @@ import type { Config } from './config.js';
 import type { GroupConversation } from './conversation.js';
 import { GroupMessageStore, type GroupSnapshot } from './group-messages.js';
 import { GroupReplyQueue } from './group-reply-queue.js';
-import { latestNews, newsMessages } from './newsbrief.js';
 import { readTrendRadar } from './trendradar.js';
 import { readQuestionImageUrls } from './qq-images.js';
 import { groupReplyBody, isMarkdownRejection, MarkdownRejected, markdownToText, type ReplyFormat } from './qq-reply-format.js';
@@ -121,7 +120,7 @@ function replyErrorCode(error: unknown) {
 }
 
 export function createGroupBot(
-  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'newsCommand' | 'newsbrief' | 'trendRadar'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
+  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'newsCommand' | 'trendRadar'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
   answer: GroupConversation
 ) {
   const bot = new GroupBot({
@@ -207,13 +206,11 @@ export function createGroupBot(
     };
     const replyFormatted = async (text: string, sequence: number, format: ReplyFormat, since: number) => {
       try {
-        const receipt = await reply(format === 'text' ? markdownToText(text) : text, sequence, format);
-        return {receipt, format};
+        return await reply(format === 'text' ? markdownToText(text) : text, sequence, format);
       } catch (error) {
         if (format !== 'markdown' || !(error instanceof MarkdownRejected)) throw error;
         logStage('qq_markdown_fallback', since, {qq_code: error.code});
-        const receipt = await reply(markdownToText(text), sequence);
-        return {receipt, format: 'text' as const};
+        return reply(markdownToText(text), sequence);
       }
     };
     if (event.command === 'help') {
@@ -230,35 +227,16 @@ export function createGroupBot(
     if (event.command === 'news') {
       logStage('qq_news_requested', started);
       try {
-        if (config.trendRadar) {
-          const result = await readTrendRadar(config.trendRadar);
-          await reply(result.kind === 'ok' ? result.message
-            : result.kind === 'empty' ? 'TrendRadar 暂无可用新闻。'
-            : '暂时无法读取 TrendRadar，请稍后再试。', 1);
-          logStage('qq_news_replied', started, {source: 'trendradar', result: result.kind});
-          return;
-        }
-        if (!config.newsbrief) {
-          await reply('no news', 1);
+        if (!config.trendRadar) {
+          await reply('尚未配置 TrendRadar。', 1);
           logStage('qq_news_replied', started, {result: 'unconfigured'});
           return;
         }
-        const result = await latestNews(config.newsbrief);
-        if (result.kind !== 'issue') {
-          logStage('newsbrief_read_result', started, {result: result.kind, http_status: result.status});
-          const message = result.kind === 'empty' ? '这个主题还没有发布简报。'
-            : result.kind === 'missing_topic' ? '新闻主题配置有误，请联系管理员。'
-            : '暂时无法读取新闻，请稍后再试。';
-          await reply(message, 1);
-          logStage('qq_news_replied', started, {result: result.kind});
-          return;
-        }
-        let format = config.replyFormat ?? 'markdown';
-        const messages = newsMessages(result);
-        for (const [index, message] of messages.entries()) {
-          ({format} = await replyFormatted(message, index + 1, format, started));
-        }
-        logStage('qq_news_replied', started, {issue_no: result.issueNo, parts: messages.length});
+        const result = await readTrendRadar(config.trendRadar);
+        await reply(result.kind === 'ok' ? result.message
+          : result.kind === 'empty' ? 'TrendRadar 暂无可用新闻。'
+          : '暂时无法读取 TrendRadar，请稍后再试。', 1);
+        logStage('qq_news_replied', started, {source: 'trendradar', result: result.kind});
       } catch (error) {
         logStage('qq_news_reply_failed', started, {qq_code: replyErrorCode(error)});
       }
@@ -299,7 +277,7 @@ export function createGroupBot(
     const sending = Date.now();
     try {
       const receipt = result.ok
-        ? (await replyFormatted(text, 1, config.replyFormat ?? 'markdown', sending)).receipt
+        ? await replyFormatted(text, 1, config.replyFormat ?? 'markdown', sending)
         : await reply(text, 1);
       const id = typeof receipt.data?.id === 'string' && receipt.data.id ? receipt.data.id : undefined;
       if (result.ok) {
