@@ -73,19 +73,24 @@ pnpm build
 
 ## QQ 群新闻指令
 
-发送 `/help` 可查看命令帮助，其中 `/sgn` 对应「本周 Steam 折扣一览」。如果希望从 QQ 群聊指令面板发送 `/help`，在 QQ 开放平台的群聊场景添加该命令。
+发送 `/help` 查看帮助，发送 `/news` 查看资讯主题，带主题参数即可查询。例如 `/news steam` 查询 Steam 国区折扣。
 
-在 QQ 开放平台的「高级设置 → 菜单与指令 → 群聊场景」启用 `/sgn`。在 `init.config` 中可用 `QQBOT_NEWS_COMMAND` 配置其他名称，与开放平台保持一致。
+在 QQ 开放平台的「高级设置 → 菜单与指令 → 群聊场景」添加 `/news` 和 `/help`。如果只订阅群内 @ 事件，手动查询时在命令前 @ 机器人，例如 `@机器人 /news science`。
 
-在 TrendRadar 仓库的 `docker/` 目录执行 `docker compose up -d trendradar trendradar-mcp`，让抓取服务和 MCP 服务共享 `output/`。同机部署时，在 QQ Bot 的 `init.config` 中添加：
+在 QQ Bot 的 `init.config` 中为所需主题填写各自的 TrendRadar MCP 地址并重启。Steam 和煎蛋同机部署时的默认地址列在表中，其余主题填写服务器实际地址。
 
-```dotenv
-TRENDRADAR_MCP_URL=http://127.0.0.1:3333/mcp
-# 可选，填写已配置并抓取的 RSS 源 ID，例如 steam-cn-specials
-# TRENDRADAR_RSS_FEED=steam-cn-specials
-```
+| 命令 | 主题 | MCP 配置项 | 同机默认地址 |
+| --- | --- | --- | --- |
+| `/news steam` | Steam 国区折扣 | `TRENDRADAR_STEAM_MCP_URL` | `http://127.0.0.1:3333/mcp` |
+| `/news jandan` | 煎蛋无聊图 | `TRENDRADAR_JANDAN_MCP_URL` | `http://127.0.0.1:3334/mcp` |
+| `/news ai` | AI 资讯 | `TRENDRADAR_AI_MCP_URL` | |
+| `/news engineering` | 工程技术 | `TRENDRADAR_ENGINEERING_MCP_URL` | |
+| `/news science` | 科学资讯 | `TRENDRADAR_SCIENCE_MCP_URL` | |
+| `/news medicine` | 医学健康 | `TRENDRADAR_MEDICINE_MCP_URL` | |
 
-重启 QQ Bot 后发送 `/sgn` 或配置的指令。TrendRadar 默认读取最新热榜，填写 RSS 源 ID 后读取该源近 7 天的数据。结果最多 5 条，以纯文本回复。查询不调用模型，也不会触发新的抓取。省略 MCP 地址时，机器人会提示尚未配置 TrendRadar。
+每次查询读取该主题近 7 天已抓取的 RSS，最多以纯文本回复 5 条。查询直接调用 TrendRadar。没有填写某个主题的 MCP 地址时，机器人会提示该主题尚未配置。
+
+已有的 `TRENDRADAR_MCP_URL` 仍可作为 Steam 的地址。使用该旧地址时，`TRENDRADAR_RSS_FEED` 仍可覆盖 Steam 的默认 RSS 源 `steam-cn-specials`。
 
 [QQ 开放平台指令配置](https://github.com/tencent-connect/bot-docs/blob/main/docs/README.md#912-指令配置)
 
@@ -124,7 +129,7 @@ TRENDRADAR_MCP_URL=http://127.0.0.1:3333/mcp
 
 语音、视频、文件和卡片以类型占位发给模型。有摘要的历史图片用 `[图片摘要：…]` 表示，其他历史图片用 `[图片]` 表示。正文和昵称里的换行会转义在对应行内。只收到附件且没有提问文字时，机器人只记入历史。
 
-在 `init.config` 中设置以下正整数，重启进程生效。
+在 `init.config` 中设置以下整数，重启进程生效。
 
 | 参数 | 默认值 | 作用 |
 | --- | --- | --- |
@@ -133,6 +138,7 @@ TRENDRADAR_MCP_URL=http://127.0.0.1:3333/mcp
 | `CONTEXT_HISTORY_TOKENS` | 1500 | 历史预算，上限 100000。按历史文本的 UTF-8 字节数估算，长记录可截短 |
 | `GROUP_STORE_MAX_MESSAGES` | 200 | 每群缓存条数，上限 2000 |
 | `GROUP_STORE_TTL_MINUTES` | 60 | 从接收时算起的缓存有效分钟数，上限 1440 |
+| `GROUP_STORE_RETAIN_MESSAGES` | 3 | 每群超过有效期仍保留的最近消息数，按接收顺序计算。设为 0 时全部按有效期过期，上限为每群缓存条数。仅影响缓存，模型上下文仍受自身窗口限制 |
 
 ### 当前提问的图片输入
 
