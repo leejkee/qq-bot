@@ -25,4 +25,4 @@ CONTEXT_HISTORY_TOKENS=1500
 # 可选 RSS 源 ID，设置后查询该源近 7 天的数据。
 # TRENDRADAR_RSS_FEED=steam-cn-specials
 # 可选：与 QQ 开放平台一致的新闻指令名，默认 sgn。
-# NEWSBRIEF_COMMAND=sgn
+# QQBOT_NEWS_COMMAND=sgn

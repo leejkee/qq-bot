@@ -2,7 +2,6 @@ import {isAbsolute, join, resolve} from 'node:path';
 import {copyFileSync, linkSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {parseEnv} from 'node:util';
 import {isDeepSeekChatEndpoint} from './llm.js';
-import type {NewsbriefConfig} from './newsbrief.js';
 import type {ReplyFormat} from './qq-reply-format.js';
 
 const keys = ['BOT_APPID', 'BOT_SECRET', 'BOT_SANDBOX', 'LLM_CHAT_URL', 'LLM_API_KEY', 'LLM_MODEL'] as const;
@@ -46,17 +45,6 @@ export function readStartupConfig(environment: NodeJS.ProcessEnv, projectDir = p
   return readConfig({...settings, NODE_ENV: environment.NODE_ENV});
 }
 
-function readNewsbriefConfig(env: NodeJS.ProcessEnv): NewsbriefConfig | undefined {
-  const topicId = env.NEWSBRIEF_TOPIC_ID?.trim();
-  if (!topicId) return;
-  if (!/^[a-f0-9]{64}$/.test(topicId)) throw new Error('NEWSBRIEF_TOPIC_ID 需要 64 位十六进制主题 ID');
-  const url = URL.parse(env.NEWSBRIEF_BASE_URL?.trim() || 'http://127.0.0.1:8080');
-  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new Error('NEWSBRIEF_BASE_URL 需要有效的 HTTP 或 HTTPS 服务地址');
-  }
-  return {baseUrl: url.href, topicId};
-}
-
 export function readConfig(env: NodeJS.ProcessEnv) {
   const missing = keys.filter(key => !env[key]?.trim());
   if (missing.length) throw new Error('缺少 ' + missing.join(', '));
@@ -78,11 +66,11 @@ export function readConfig(env: NodeJS.ProcessEnv) {
   }
   const replyFormat = env.QQBOT_REPLY_FORMAT?.trim() ?? 'markdown';
   if (replyFormat !== 'markdown' && replyFormat !== 'text') throw new Error('QQBOT_REPLY_FORMAT 需要 markdown 或 text');
-  const newsCommand = env.NEWSBRIEF_COMMAND?.trim().replace(/^\//, '') || 'sgn';
+  const newsCommand = env.QQBOT_NEWS_COMMAND?.trim().replace(/^\//, '') || 'sgn';
   if (!/^[\p{L}\p{N}_-]{1,16}$/u.test(newsCommand)) {
-    throw new Error('NEWSBRIEF_COMMAND 需要单个命令名，例如 sgn 或 新闻');
+    throw new Error('QQBOT_NEWS_COMMAND 需要单个命令名，例如 sgn 或 新闻');
   }
-  if (newsCommand === 'help') throw new Error('NEWSBRIEF_COMMAND 不能使用保留命令 help');
+  if (newsCommand === 'help') throw new Error('QQBOT_NEWS_COMMAND 不能使用保留命令 help');
   const trendRadarEndpoint = env.TRENDRADAR_MCP_URL?.trim();
   let trendRadar;
   if (trendRadarEndpoint) {
@@ -120,7 +108,7 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     if (!systemPrompt) throw new Error('LLM_SYSTEM_PROMPT_FILE 指定的文件为空');
   }
   return {
-    configDir, newsCommand: '/' + newsCommand, newsbrief: readNewsbriefConfig(env), trendRadar, replyFormat: replyFormat as ReplyFormat,
+    configDir, newsCommand: '/' + newsCommand, trendRadar, replyFormat: replyFormat as ReplyFormat,
     window: {messages: integer('CONTEXT_MAX_MESSAGES', 10, 2000), minutes: integer('CONTEXT_WINDOW_MINUTES', 5, 1440),
       tokens: integer('CONTEXT_HISTORY_TOKENS', 1500, 100000)},
     store: {messages: integer('GROUP_STORE_MAX_MESSAGES', 200, 2000), minutes: integer('GROUP_STORE_TTL_MINUTES', 60, 1440)},
