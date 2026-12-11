@@ -22,7 +22,7 @@ export function readQuestionImageUrls(attachments: readonly unknown[]): readonly
   return urls;
 }
 
-function detectImageType(bytes: Buffer) {
+export function detectImageType(bytes: Buffer) {
   if (bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return 'image/jpeg';
   if (bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png';
   const gifHeader = bytes.toString('ascii', 0, 6);

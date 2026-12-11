@@ -3,7 +3,7 @@ import {copyFileSync, linkSync, mkdtempSync, readFileSync, rmSync} from 'node:fs
 import {parseEnv} from 'node:util';
 import {isDeepSeekChatEndpoint} from './llm.js';
 import type {ReplyFormat} from './qq-reply-format.js';
-import {trendRadarTopics, type TrendRadarConfig, type TrendRadarTopic} from './trendradar.js';
+import {loadRssSources} from './rss/config.js';
 
 const keys = ['BOT_APPID', 'BOT_SECRET', 'BOT_SANDBOX', 'LLM_CHAT_URL', 'LLM_API_KEY', 'LLM_MODEL'] as const;
 
@@ -67,22 +67,6 @@ export function readConfig(env: NodeJS.ProcessEnv) {
   }
   const replyFormat = env.QQBOT_REPLY_FORMAT?.trim() ?? 'markdown';
   if (replyFormat !== 'markdown' && replyFormat !== 'text') throw new Error('QQBOT_REPLY_FORMAT 需要 markdown 或 text');
-  const trendRadar: Partial<Record<TrendRadarTopic, TrendRadarConfig>> = {};
-  for (const topic of Object.keys(trendRadarTopics) as TrendRadarTopic[]) {
-    const key = `TRENDRADAR_${topic.toUpperCase()}_MCP_URL`;
-    const topicUrl = env[key]?.trim();
-    const endpointKey = topic === 'steam' && !topicUrl ? 'TRENDRADAR_MCP_URL' : key;
-    const endpointUrl = env[endpointKey]?.trim();
-    if (!endpointUrl) continue;
-    const endpoint = URL.parse(endpointUrl);
-    if (!endpoint || !['http:', 'https:'].includes(endpoint.protocol) ||
-        endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
-      throw new Error(endpointKey + ' 需要有效的 HTTP 或 HTTPS MCP 地址');
-    }
-    const legacyFeed = endpointKey === 'TRENDRADAR_MCP_URL' ? env.TRENDRADAR_RSS_FEED?.trim() : undefined;
-    const {title, feeds} = trendRadarTopics[topic];
-    trendRadar[topic] = {url: endpoint.href, title, feeds: legacyFeed ? [legacyFeed] : feeds};
-  }
   const mode = env.NODE_ENV ?? 'development';
   if (!['development', 'test', 'production'].includes(mode)) throw new Error('NODE_ENV 无效');
   function directory(key: string, fallback: string, production: string) {
@@ -93,6 +77,8 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     return resolve(path);
   }
   const configDir = directory('QQBOT_CONFIG_DIR', './config', '/etc/qq-bot');
+  const rssSourcesFile = env.RSS_SOURCES_FILE?.trim();
+  const rssSources = loadRssSources(rssSourcesFile ? resolve(configDir, rssSourcesFile) : undefined);
   function integer(key: string, fallback: number, maximum: number, minimum = 1) {
     const raw = env[key]?.trim() ?? String(fallback);
     const value = Number(raw);
@@ -113,7 +99,7 @@ export function readConfig(env: NodeJS.ProcessEnv) {
   }
   const storeMessages = integer('GROUP_STORE_MAX_MESSAGES', 200, 2000);
   return {
-    configDir, trendRadar, replyFormat: replyFormat as ReplyFormat,
+    configDir, rssSources, replyFormat: replyFormat as ReplyFormat,
     window: {messages: integer('CONTEXT_MAX_MESSAGES', 10, 2000), minutes: integer('CONTEXT_WINDOW_MINUTES', 5, 1440),
       tokens: integer('CONTEXT_HISTORY_TOKENS', 1500, 100000)},
     store: {

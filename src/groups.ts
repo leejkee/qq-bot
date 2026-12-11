@@ -3,7 +3,7 @@ import type { Config } from './config.js';
 import type { GroupConversation } from './conversation.js';
 import { GroupMessageStore, type GroupSnapshot } from './group-messages.js';
 import { GroupReplyQueue } from './group-reply-queue.js';
-import { isTrendRadarTopic, readTrendRadar, trendRadarTopics } from './trendradar.js';
+import {readNews} from './rss/news.js';
 import { readQuestionImageUrls } from './qq-images.js';
 import { groupReplyBody, isMarkdownRejection, MarkdownRejected, markdownToText, type ReplyFormat } from './qq-reply-format.js';
 import { markdownBasicProbe, markdownLinkProbe, markdownProbe } from './qq-markdown-probe.js';
@@ -12,7 +12,6 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 type GroupCommand = {kind: 'help'} | {kind: 'news'; topic: string};
 type GroupQuestionEvent = GroupMessageEvent & {command?: GroupCommand; questionImages?: readonly string[] | null};
 
-const newsTopics = Object.entries(trendRadarTopics).map(([topic, {title}]) => `/news ${topic} — ${title}`);
 
 function readIsYou(mention: unknown): boolean | null {
   if (mention && typeof mention === 'object' && 'is_you' in mention && typeof mention.is_you === 'boolean') {
@@ -45,6 +44,13 @@ export class GroupBot extends Bot<ReceiverMode.WEBHOOK> {
   readonly pendingReplies = new Set<Promise<void>>();
   constructor(options: ConstructorParameters<typeof Bot<ReceiverMode.WEBHOOK>>[0], readonly groupMessages = new GroupMessageStore()) {
     super(options);
+  }
+  async postGroupMessage(groupId: string, body: object, signal?: AbortSignal) {
+    const response = await this.request.post(`/v2/groups/${encodeURIComponent(groupId)}/messages`, body, {signal});
+    // The SDK resolves some error responses as a bare payload.
+    const code = response.data?.code ?? (response.status === undefined ? (response as {code?: unknown}).code : undefined);
+    if (typeof code === 'number' && code !== 0) throw new Error(`QQ reply failed with code(${code})`);
+    return response;
   }
   override dispatchEvent(type: string, packet: DataPacket) {
     // SDK 1.2.3 maps both GROUP_MESSAGE_CREATE and GROUP_AT_MESSAGE_CREATE to message.group.
@@ -127,9 +133,13 @@ function replyErrorCode(error: unknown) {
 }
 
 export function createGroupBot(
-  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'trendRadar'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
+  config: Pick<Config, 'appid' | 'secret' | 'sandbox'> & Partial<Pick<Config, 'replyFormat' | 'rssSources' | 'dataDir'>> & {store?: Config['store']; eventProbe?: boolean; consoleProbe?: boolean; imageInput?: boolean},
   answer: GroupConversation
 ) {
+  const sources = (config.rssSources ?? []).filter(source => source.enabled);
+  const topics = new Map(sources.map(source => [source.category.toLowerCase(), source.topicName]));
+  const newsTopics = [...topics].map(([id, name]) => `/news ${id} — ${name}`);
+  if (!newsTopics.length) newsTopics.push('暂无启用的资讯主题。');
   const bot = new GroupBot({
     appid: config.appid, secret: config.secret, sandbox: config.sandbox, removeAt: true,
     intents: ['GROUP_AND_C2C_EVENT'], mode: ReceiverMode.WEBHOOK, port: 3000, path: '/qq/callback',
@@ -205,11 +215,7 @@ export function createGroupBot(
         content_bytes: Buffer.byteLength(content), has_newlines: /[\r\n]/.test(content),
         has_mention_markup: /<qqbot-at-|<@/i.test(content)
       });
-      const response = await bot.request.post(`/v2/groups/${encodeURIComponent(event.group_id)}/messages`, body);
-      // The SDK resolves some error responses as a bare payload.
-      const code = response.data?.code ?? (response.status === undefined ? (response as {code?: unknown}).code : undefined);
-      if (typeof code === 'number' && code !== 0) throw new Error(`QQ reply failed with code(${code})`);
-      return response;
+      return bot.postGroupMessage(event.group_id, body);
     };
     const replyFormatted = async (text: string, sequence: number, format: ReplyFormat, since: number) => {
       try {
@@ -233,23 +239,17 @@ export function createGroupBot(
     if (event.command?.kind === 'news') {
       const {topic} = event.command;
       try {
-        if (!isTrendRadarTopic(topic)) {
+        if (!topics.has(topic)) {
           const heading = topic ? '未知资讯主题，请从以下命令中选择' : '资讯主题';
           await reply([heading, ...newsTopics].join('\n'), 1);
           return;
         }
         logStage('qq_news_requested', started, {topic});
-        const source = config.trendRadar?.[topic];
-        if (!source) {
-          await reply(`${trendRadarTopics[topic].title}尚未配置 TrendRadar。`, 1);
-          logStage('qq_news_replied', started, {topic, result: 'unconfigured'});
-          return;
-        }
-        const result = await readTrendRadar(source);
+        const result = await readNews(topic, sources, config.dataDir ?? './data');
         await reply(result.kind === 'ok' ? result.message
-          : result.kind === 'empty' ? 'TrendRadar 暂无可用新闻。'
-          : '暂时无法读取 TrendRadar，请稍后再试。', 1);
-        logStage('qq_news_replied', started, {source: 'trendradar', topic, result: result.kind});
+          : result.kind === 'empty' ? '该主题近 7 天暂无已采集的新闻。'
+          : '暂时无法读取本地 RSS 记录，请稍后再试。', 1);
+        logStage('qq_news_replied', started, {source: 'rss', topic, result: result.kind});
       } catch (error) {
         logStage('qq_news_reply_failed', started, {qq_code: replyErrorCode(error)});
       }

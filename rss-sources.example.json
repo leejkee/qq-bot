@@ -1,0 +1,139 @@
+{
+  "topics": [
+    {
+      "id": "steam",
+      "name": "Steam 国区折扣",
+      "sources": [
+        {
+          "id": "steam-cn-specials",
+          "name": "本周 Steam 打折游戏（国区精选）",
+          "url": "https://store.steampowered.com/api/featuredcategories?cc=cn&l=schinese",
+          "targetGroups": [],
+          "type": "steam-specials"
+        }
+      ]
+    },
+    {
+      "id": "jandan",
+      "name": "煎蛋无聊图",
+      "query": {
+        "template": "{index}. {title}\n{link}"
+      },
+      "push": {
+        "template": "{title}\n来源：{source}\n{link}",
+        "images": "all",
+        "maxImages": 3
+      },
+      "sources": [
+        {
+          "id": "jandan-top",
+          "name": "煎蛋无聊图热榜",
+          "url": "https://rsshub.app/jandan/top",
+          "targetGroups": [],
+          "type": "feed"
+        }
+      ]
+    },
+    {
+      "id": "ai",
+      "name": "AI 资讯",
+      "sources": [
+        {
+          "id": "ai-openai",
+          "name": "OpenAI",
+          "url": "https://openai.com/news/rss.xml",
+          "targetGroups": [],
+          "type": "feed"
+        },
+        {
+          "id": "ai-deepmind",
+          "name": "Google DeepMind",
+          "url": "https://deepmind.google/blog/rss.xml",
+          "targetGroups": [],
+          "type": "feed"
+        },
+        {
+          "id": "ai-huggingface",
+          "name": "Hugging Face",
+          "url": "https://huggingface.co/blog/feed.xml",
+          "targetGroups": [],
+          "type": "feed"
+        },
+        {
+          "id": "ai-mit-review",
+          "name": "MIT Technology Review AI",
+          "url": "https://www.technologyreview.com/topic/artificial-intelligence/feed",
+          "targetGroups": [],
+          "type": "feed"
+        }
+      ]
+    },
+    {
+      "id": "engineering",
+      "name": "工程技术",
+      "sources": [
+        {
+          "id": "engineering-ieee",
+          "name": "IEEE Spectrum",
+          "url": "https://spectrum.ieee.org/feeds/feed.rss",
+          "targetGroups": [],
+          "type": "feed"
+        },
+        {
+          "id": "engineering-mit",
+          "name": "MIT Engineering",
+          "url": "https://news.mit.edu/rss/school/engineering",
+          "targetGroups": [],
+          "type": "feed"
+        }
+      ]
+    },
+    {
+      "id": "science",
+      "name": "科学资讯",
+      "sources": [
+        {
+          "id": "science-daily",
+          "name": "ScienceDaily Science",
+          "url": "https://www.sciencedaily.com/rss/top/science.xml",
+          "targetGroups": [],
+          "type": "feed"
+        },
+        {
+          "id": "science-phys",
+          "name": "Phys.org Breaking News",
+          "url": "https://phys.org/rss-feed/breaking/",
+          "targetGroups": [],
+          "type": "feed"
+        },
+        {
+          "id": "science-quanta",
+          "name": "Quanta Magazine",
+          "url": "https://www.quantamagazine.org/feed/",
+          "targetGroups": [],
+          "type": "feed"
+        }
+      ]
+    },
+    {
+      "id": "medicine",
+      "name": "医学健康",
+      "sources": [
+        {
+          "id": "medicine-xpress",
+          "name": "Medical Xpress Breaking News",
+          "url": "https://medicalxpress.com/rss-feed/breaking/",
+          "targetGroups": [],
+          "type": "feed"
+        },
+        {
+          "id": "medicine-sciencedaily",
+          "name": "ScienceDaily Health",
+          "url": "https://www.sciencedaily.com/rss/top/health.xml",
+          "targetGroups": [],
+          "type": "feed"
+        }
+      ]
+    }
+  ]
+}

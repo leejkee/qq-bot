@@ -23,10 +23,10 @@ CONTEXT_HISTORY_TOKENS=1500
 # 每群超过缓存有效期后保留的最近消息数，设为 0 可关闭保留。
 # GROUP_STORE_RETAIN_MESSAGES=3
 
-# /news 列出主题，/news <主题> 查询相应 RSS。请填写各主题实际部署的 MCP 地址。
-# TRENDRADAR_STEAM_MCP_URL=http://127.0.0.1:3333/mcp
-# TRENDRADAR_JANDAN_MCP_URL=http://127.0.0.1:3334/mcp
-# TRENDRADAR_AI_MCP_URL=
-# TRENDRADAR_ENGINEERING_MCP_URL=
-# TRENDRADAR_SCIENCE_MCP_URL=
-# TRENDRADAR_MEDICINE_MCP_URL=
+# RSS 默认关闭。要启用，将 rss-sources.example.json 复制为 rss-sources.json，
+# 并在实际运行的 init.config 中取消下一项注释；修改后重启 Bot。
+# 相对路径从 QQBOT_CONFIG_DIR 解析：本地默认 ./config/，标准生产部署默认 /etc/qq-bot/。
+# 也可以填写运行账号可读的绝对路径。
+# 在 JSON 的 topics 中配置 /news 主题、查询与推送模板、图片策略及 sources。
+# 来源 targetGroups 留空数组时仅采集供查询，填入群事件的 group_openid 后主动推送。
+# RSS_SOURCES_FILE=rss-sources.json

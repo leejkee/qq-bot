@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://atom.example/updates/">
+  <id>urn:example:feed</id>
+  <title>Example Atom</title>
+  <updated>2026-12-12T10:00:00Z</updated>
+  <entry xml:base="topics/">
+    <id>urn:example:entry</id>
+    <title>Atom post</title>
+    <author><name>Alice</name></author>
+    <updated>2026-12-12T10:00:00Z</updated>
+    <link rel="alternate" href="post"/>
+    <link rel="enclosure" href="attach.png" type="image/png" length="42"/>
+    <link rel="enclosure" href="audio.mp3" type="audio/mpeg"/>
+    <content type="xhtml">
+      <div xmlns="http://www.w3.org/1999/xhtml"><p>Atom body</p><img src="inline.jpg" /></div>
+    </content>
+  </entry>
+</feed>

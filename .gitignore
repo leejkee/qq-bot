@@ -7,3 +7,5 @@ dist/
 AGENTS.md
 
 /init.config
+/config/rss-sources.json
+/data/rss/
