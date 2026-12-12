@@ -7,7 +7,13 @@ import {parseRss, type RssItem} from './parser.js';
 import {openRssStore, type RssRecord} from './store.js';
 import {renderRssText} from './template.js';
 
-export type RssMessage = {type: 'text'; text: string} | {type: 'image'; url: string; trustedOrigin?: string};
+export type RssMessage = {
+  text: string;
+  link?: string;
+  imageUrls: string[];
+  imageLimit: number;
+  trustedOrigin?: string;
+};
 export type RssSender = (groupId: string, message: RssMessage, signal: AbortSignal) => Promise<unknown>;
 
 function log(stage: string, source: RssSource, details: Record<string, string | number> = {}) {
@@ -50,32 +56,26 @@ async function publish(
     const pending = records.flatMap(record => {
       if (record.item.expiresAt && Date.parse(record.item.expiresAt) <= Date.now()) return [];
       const delivery = record.deliveries.find(item => item.groupId === groupId);
-      return delivery && delivery.nextPart <= record.imageCount ? [{record, delivery}] : [];
+      return delivery && delivery.nextPart === 0 ? [{record, delivery}] : [];
     });
     pending.sort((a, b) => (a.delivery.lastAttempt ?? 0) - (b.delivery.lastAttempt ?? 0));
     for (const {record, delivery} of pending.slice(0, source.pushLimit)) {
       delivery.lastAttempt = Date.now();
-      while (delivery.nextPart <= record.imageCount) {
+      signal.throwIfAborted();
+      try {
+        await send(groupId, {
+          text: messageText(source, record.item), link: record.item.link,
+          imageUrls: record.item.imageUrls, imageLimit: record.imageCount, trustedOrigin: source.trustedOrigin
+        }, signal);
+        // Older versions stored the next image index after sending the body.
+        // A combined message completes all parts in one acknowledgement.
+        delivery.nextPart = record.imageCount + 1;
+        log('rss_pushed', source);
+      } catch {
         signal.throwIfAborted();
-        const message: RssMessage = delivery.nextPart === 0 ? {type: 'text', text: messageText(source, record.item)}
-          : {type: 'image', url: record.item.imageUrls[delivery.nextPart - 1], trustedOrigin: source.trustedOrigin};
-        try {
-          await send(groupId, message, signal);
-        } catch {
-          if (signal.aborted) throw signal.reason;
-          if (message.type === 'image') delivery.imageAttempts++;
-          const skip = message.type === 'image' && delivery.imageAttempts >= 3;
-          log(skip ? 'rss_image_skipped' : 'rss_push_failed', source, {part: message.type});
-          if (!skip) {
-            await save();
-            break;
-          }
-        }
-        delivery.nextPart++;
-        delivery.imageAttempts = 0;
-        await save();
-        if (delivery.nextPart > record.imageCount) log('rss_pushed', source);
+        log('rss_push_failed', source);
       }
+      await save();
     }
   }
 }

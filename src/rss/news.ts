@@ -1,3 +1,4 @@
+import type {RssMessage} from './service.js';
 import type {RssSource} from './config.js';
 import {openRssStore, type RssRecord} from './store.js';
 import {renderRssText} from './template.js';
@@ -21,14 +22,14 @@ export async function readNews(topic: string, sources: RssSource[], dataDir: str
     return [{item, source, date}];
   }).sort((a, b) => b.date - a.date);
   const seen = new Set<string>();
-  const articles: {text: string; imageUrls: string[]; trustedOrigin?: string}[] = [];
+  const articles: RssMessage[] = [];
   for (const {item, source} of rows) {
     const key = item.link ?? (source.id + ':' + item.key);
     if (seen.has(key)) continue;
     seen.add(key);
     articles.push({
       text: renderRssText(source.queryTemplate, item, source, articles.length + 1),
-      imageUrls: item.imageUrls ?? [],
+      link: item.link, imageUrls: item.imageUrls ?? [], imageLimit: 1,
       trustedOrigin: source.trustedOrigin
     });
     if (articles.length === 5) break;

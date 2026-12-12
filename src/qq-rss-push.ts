@@ -1,37 +1,66 @@
 import type {GroupBot} from './groups.js';
-import {detectImageType} from './qq-images.js';
-import {downloadResource} from './rss/http.js';
-import type {RssSender} from './rss/service.js';
+import {MarkdownRejected} from './qq-reply-format.js';
+import {publicRssUrl} from './rss/http.js';
+import type {RssMessage, RssSender} from './rss/service.js';
 
-export function createQqRssSender(bot: GroupBot, download = downloadResource): RssSender {
-  return async (groupId, message, signal) => {
-    if (message.type === 'text') {
-      await bot.postGroupMessage(groupId, {msg_type: 0, content: message.text}, signal);
-      return;
+function escapeText(text: string) {
+  return text.replace(/[<>]/g, '').replace(/[\\*_`~\[\]#!|]/g, '\\$&');
+}
+
+function destination(url: string) {
+  return url.replace(/\(/g, '%28').replace(/\)/g, '%29');
+}
+
+function render(articles: RssMessage[], heading?: string) {
+  const seen = new Set<string>();
+  const blocks = articles.map(article => {
+    const {text, link, trustedOrigin} = article;
+    const url = link && publicRssUrl(link, trustedOrigin);
+    const body = url && link ? text.split(link).map(escapeText).join('[阅读原文](' + destination(url) + ')')
+      : escapeText(text);
+    const images: string[] = [];
+    for (const raw of article.imageUrls) {
+      if (images.length >= article.imageLimit) break;
+      const image = publicRssUrl(raw, trustedOrigin);
+      if (!image || seen.has(image)) continue;
+      seen.add(image);
+      images.push('![配图](' + destination(image) + ')');
     }
-    await sendRssImage(bot, groupId, message, signal, undefined, download);
+    return {body, images};
+  });
+  const prefix = heading ? '## ' + escapeText(heading) + '\n\n' : '';
+  return {
+    plain: [heading, ...articles.map(a => a.text)].filter(Boolean).join('\n\n'),
+    withImages: seen.size > 0,
+    markdown: (images: boolean) => prefix + blocks.map(block =>
+      [block.body, ...(images ? block.images : [])].join('\n\n')).join('\n\n***\n\n')
   };
 }
 
-export async function sendRssImage(
-  bot: GroupBot, groupId: string, message: {url: string; trustedOrigin?: string}, signal: AbortSignal,
-  reply?: {msg_id: string; msg_seq: number}, download = downloadResource
+export async function sendRssNews(
+  bot: GroupBot, groupId: string, articles: RssMessage[], signal?: AbortSignal,
+  reply?: {heading: string; messageId: string}
 ) {
-  const image = await download(message.url, 3 * 1024 * 1024, signal, message.trustedOrigin);
-  if (!detectImageType(image.bytes)) throw new Error('invalid_rss_image');
-  const path = `/v2/groups/${encodeURIComponent(groupId)}/files`;
-  async function upload(file: {file_data: string} | {url: string}) {
-    const {data} = await bot.request.post(path, {file_type: 1, srv_send_msg: false, ...file}, {signal});
-    if (typeof data?.file_info !== 'string' || !data.file_info) throw new Error('qq_media_upload_failed');
-    return data.file_info;
+  const reference = reply ? {msg_id: reply.messageId, msg_seq: 1} : {};
+  const content = render(articles, reply?.heading);
+  let images = content.withImages;
+  for (;;) {
+    try {
+      return await bot.postGroupMessage(groupId, {...reference, msg_type: 2, markdown: {
+        content: content.markdown(images), ...(images ? {force_verify_image_resource: true} : {})
+      }}, signal);
+    } catch (error) {
+      if (!(error instanceof MarkdownRejected)) throw error;
+      const imageError = error.code === 304010 || error.code === 503018;
+      if (imageError && !images) throw error;
+      console.info(JSON.stringify({stage: 'rss_markdown_fallback', qq_code: error.code,
+        fallback: imageError ? 'without_images' : 'text'}));
+      if (!imageError) return bot.postGroupMessage(groupId, {...reference, msg_type: 0, content: content.plain}, signal);
+      images = false;
+    }
   }
-  let fileInfo: string;
-  try {
-    fileInfo = await upload({file_data: image.bytes.toString('base64')});
-  } catch (error) {
-    signal.throwIfAborted();
-    if (reply || new URL(image.url).origin === message.trustedOrigin) throw error;
-    fileInfo = await upload({url: image.url});
-  }
-  await bot.postGroupMessage(groupId, {...reply, msg_type: 7, media: {file_info: fileInfo}}, signal);
+}
+
+export function createQqRssSender(bot: GroupBot): RssSender {
+  return (groupId, message, signal) => sendRssNews(bot, groupId, [message], signal);
 }

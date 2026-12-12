@@ -8,7 +8,7 @@ import test from 'node:test';
 import {readConfig, readStartupConfig} from '../src/config.ts';
 import {createCompletion} from '../src/llm.ts';
 import {createGroupBot} from '../src/groups.ts';
-import {createQqRssSender} from '../src/qq-rss-push.ts';
+import {createQqRssSender, sendRssNews} from '../src/qq-rss-push.ts';
 import {readRssSources} from '../src/rss/config.ts';
 import {downloadResource} from '../src/rss/http.ts';
 import {readNews} from '../src/rss/news.ts';
@@ -89,7 +89,7 @@ test('RSS HTTP requests enforce body limits and validate literal, resolved and r
   await assert.rejects(downloadResource(origin, 12, signal, origin), /response_too_large/);
 });
 
-test('RSS preserves image URLs on disk and resumes each group after partial delivery', async t => {
+test('RSS pushes each story as one Markdown message and checkpoints the entire story', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'qq-bot-rss-'));
   t.after(() => rm(dataDir, {recursive: true, force: true}));
   const logs = [];
@@ -116,73 +116,77 @@ test('RSS preserves image URLs on disk and resumes each group after partial deli
   assert.equal(readConfig(env).rssSources.length, 0);
 
   const bot = createGroupBot(config, async () => assert.fail('RSS 不应调用 LLM'));
-  const sent = [], uploads = [], requestedImages = [];
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWnUAAAAASUVORK5CYII=', 'base64');
+  const sent = [];
   bot.request.defaults.adapter = async request => {
-    const body = JSON.parse(request.data);
-    if (request.url === '/v2/groups/group/files') {
-      uploads.push(body);
-      return {data: {file_info: 'image-' + uploads.length}, status: 200, headers: {}, config: request};
-    }
     assert.equal(request.url, '/v2/groups/group/messages');
-    if (body.media?.file_info === 'image-2') throw new Error('fixture transient failure');
-    sent.push(body);
+    sent.push(JSON.parse(request.data));
     return {data: {id: 'message-' + sent.length}, status: 200, headers: {}, config: request};
   };
-  const send = createQqRssSender(bot, async url => {
-    requestedImages.push(url);
-    return {bytes: png, url};
-  });
+  const send = createQqRssSender(bot);
   const signal = new AbortController().signal;
   const poll = () => runRssTopic([source], dataDir, send, signal);
 
   await poll();
-  assert.deepEqual(sent.map(body => body.msg_type), [0, 7]);
-  assert.match(sent[0].content, /\[新闻\] News with media\nFirst line Second line\n来源：Example · Reporter/);
-  assert.match(sent[0].content, /https:\/\/publisher\.example\/articles\/1/);
+  assert.deepEqual(sent.map(body => body.msg_type), [2]);
+  assert.match(sent[0].markdown.content, /News with media\nFirst line Second line\n来源：Example · Reporter/);
+  assert.match(sent[0].markdown.content, /\[阅读原文\]\(https:\/\/publisher\.example\/articles\/1\)/);
+  assert.match(sent[0].markdown.content, /!\[配图\]\(https:\/\/publisher\.example\/hero.jpg\)/);
+  assert.doesNotMatch(sent[0].markdown.content, /127\.0\.0\.1/);
+  assert.equal(sent[0].markdown.force_verify_image_resource, true);
   assert.equal(sent[0].msg_id, undefined);
   const state = await openRssStore(dataDir, [source]);
   assert.equal(state.records.length, 2);
-  assert.equal(state.records[0].deliveries[0].nextPart, 2);
+  assert.equal(state.records[0].deliveries[0].nextPart, 3);
   assert.equal(state.records[0].item.imageUrls.length, 8);
   assert.match(state.records[0].item.html, /<img/);
   assert.equal(state.records[0].item.media.find(media => media.type === 'audio/mpeg').length, '1234');
 
   await poll();
-  assert.deepEqual(sent.map(body => body.msg_type), [0, 7, 0]);
+  assert.deepEqual(sent.map(body => body.msg_type), [2, 2]);
+  assert.match(sent[1].markdown.content, /Next article/);
+  assert.equal(sent[1].markdown.force_verify_image_resource, undefined);
   feed = invalid;
   await poll();
-  assert.deepEqual(sent.map(body => body.msg_type), [0, 7, 0, 7]);
-  assert.deepEqual(requestedImages, [state.records[0].item.imageUrls[0],
-    state.records[0].item.imageUrls[1], state.records[0].item.imageUrls[1]]);
-  assert.deepEqual(uploads, Array(3).fill({file_type: 1, srv_send_msg: false, file_data: png.toString('base64')}));
   assert.ok(logs.some(log => log.stage === 'rss_collect_failed' && log.reason === 'invalid_feed'));
-  await poll();
-  assert.equal(sent.length, 4);
+  assert.equal(sent.length, 2);
 });
 
-test('QQ retries media upload with a public URL when byte upload is unavailable', async () => {
-  const bot = createGroupBot(readConfig(env), async () => assert.fail('RSS 不应调用 LLM'));
-  const png = Buffer.from('89504e470d0a1a0a', 'hex');
-  const url = 'https://publisher.example/image.png';
-  const requests = [];
-  bot.request.defaults.adapter = async request => {
-    const body = JSON.parse(request.data);
-    requests.push(body);
-    const data = body.url ? {file_info: 'uploaded'} : {};
-    return {data, status: 200, headers: {}, config: request};
+test('RSS retries only confirmed image or Markdown rejections and preserves the reply ID', async () => {
+  const bot = createGroupBot(readConfig(env), async () => assert.fail());
+  const article = {text:'Title ![injected](https://bad.example)', imageLimit:2,
+    imageUrls:['http://127.0.0.1/a','https://cdn.example/a(1).png','https://cdn.example/b.png']};
+  const sent = [];
+  let errors;
+  bot.request.defaults.adapter = async req => {
+    sent.push(JSON.parse(req.data));
+    const code = errors.shift();
+    if (code === 'timeout') throw new Error('timeout');
+    if (code) throw Object.assign(new Error('rejected'), {config:req, response:{
+      status:400, data:JSON.stringify({code}), headers:{}, config:req
+    }});
+    return {data:{id:'receipt'},status:200,headers:{},config:req};
   };
-  const sender = createQqRssSender(bot, async () => ({url, bytes: png}));
-  const signal = new AbortController().signal;
-  await sender('group', {type: 'image', url}, signal);
-  assert.deepEqual(requests, [
-    {file_type: 1, srv_send_msg: false, file_data: png.toString('base64')},
-    {file_type: 1, srv_send_msg: false, url},
-    {msg_type: 7, media: {file_info: 'uploaded'}}
-  ]);
-  await assert.rejects(sender('group', {type: 'image', url, trustedOrigin: 'https://publisher.example'}, signal),
-    /qq_media_upload_failed/);
-  assert.deepEqual(requests.slice(3), [{file_type: 1, srv_send_msg: false, file_data: png.toString('base64')}]);
+  const run = () => sendRssNews(bot,'group',[article],undefined,{heading:'Topic',messageId:'ref'});
+  errors = [304010,50056];
+  await run();
+  assert.deepEqual(sent.map(m => [m.msg_type,m.msg_id,m.msg_seq]), [[2,'ref',1],[2,'ref',1],[0,'ref',1]]);
+  assert.match(sent[0].markdown.content,/a%281%29.png/);
+  assert.match(sent[0].markdown.content,/b.png/);
+  assert.doesNotMatch(sent[0].markdown.content,/127\.0\.0\.1|!\[injected/);
+  assert.doesNotMatch(sent[1].markdown.content,/cdn.example/);
+  assert.equal(sent[2].content,'Topic\n\n' + article.text);
+  sent.length = 0;
+  errors = [503018];
+  await run();
+  assert.equal(sent.length,2);
+  assert.equal(sent[1].msg_type,2);
+  assert.doesNotMatch(sent[1].markdown.content,/cdn.example/);
+  for (const code of ['timeout',304080,304049,12345]) {
+    sent.length = 0;
+    errors = [code];
+    await assert.rejects(run());
+    assert.equal(sent.length,1);
+  }
 });
 
 test('explicit startup configuration controls topics, templates and delivered images', async t => {
@@ -212,7 +216,8 @@ test('explicit startup configuration controls topics, templates and delivered im
   const sent = [];
   const signal = new AbortController().signal;
   await runRssTopic([source], dir, async (_group, message) => sent.push(message), signal);
-  assert.deepEqual(sent.map(m => m.type), ['text','image']);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].imageLimit, 1);
   assert.equal(sent[0].text, 'First line Second line\n来源：趣闻集');
   const statePath = join(dir, 'rss', 'topic-humor.json');
   const state = JSON.parse(await readFile(statePath, 'utf8'));
@@ -223,6 +228,9 @@ test('explicit startup configuration controls topics, templates and delivered im
   assert.equal(reply.articles[0].text, '1 / News with media\nhttps://publisher.example/articles/1');
 
   delete topic.push.images;
+  await save();
+  assert.equal(start().rssSources[0].imageLimit, 1);
+  topic.push.images = 'none';
   await save();
   assert.equal(start().rssSources[0].imageLimit, 0);
   topic.push.images = 'all';
