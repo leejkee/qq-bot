@@ -69,6 +69,27 @@ flowchart TD
 
 问答在入队前取得群历史快照，队列最多并行处理四个群。帮助和新闻指令由回复任务直接处理。带图问答只向模型发送本轮图片，后续轮次通过群历史读取图片摘要。
 
+## 从 npm 安装
+
+GitHub Actions 将 TypeScript 编译为可直接运行的 Node.js 应用。发布后，在独立的应用目录执行以下命令。需要 Node.js 22 或更高版本。
+
+```sh
+npm install --prefix . --save-exact @leejkee/qq-bot@latest
+./node_modules/.bin/qq-group-bot
+```
+
+启动前在进程环境中设置 `BOT_APPID`、`BOT_SECRET`、`BOT_SANDBOX`、`LLM_CHAT_URL`、`LLM_API_KEY` 和 `LLM_MODEL`。首次启动会在当前工作目录生成缺失的 `init.config`，需要该目录的写权限。RSS 示例位于 `node_modules/@leejkee/qq-bot/rss-sources.example.json`。
+
+已有 systemd 服务切换到 npm 包的步骤见[部署手册](docs/deployment.md#npm-install)。
+
+### 通过 GitHub Actions 发布
+
+向 `main` 提交代码或发起 PR 会触发类型检查、测试、打包和安装验证。发布正式 GitHub Release 时，标签必须与 `package.json` 版本一致，例如 `v0.1.0`。工作流将验证通过的同一份压缩包提交至 npm。预发布只执行验证。
+
+1. 首次发布前，在 npm 创建短期 Granular Access Token。选择 `Read and write (stage only)`，范围限定为 `@leejkee`，保持 Bypass two-factor authentication 关闭。在仓库 Actions Secrets 中保存为 `NPM_TOKEN`。
+2. 将工作流合入 `main` 后发布正式 GitHub Release。只要配置了 `NPM_TOKEN`，工作流就用 `npm stage publish` 暂存版本。用本地 npm 登录维护者账号，执行 `npm stage list`，核对 `npm stage view <stage-id>` 后执行 `npm stage approve <stage-id>` 并完成 2FA。批准后即可公开安装。[npm stage](https://docs.npmjs.com/cli/v11/commands/npm-stage/)
+3. 若后续需要自动发布，在 npm 包的 Trusted Publishing 中选择 GitHub Actions，填写所有者 `leejkee`、仓库 `qq-bot`、工作流 `npm.yml`，环境名留空，允许 `npm publish`。移除 GitHub 的 `NPM_TOKEN` 并撤销临时令牌后，工作流将通过 OIDC 直接发布。新建的信任配置需在两天内完成首次验证发布，请在准备发布下一版本时配置。[npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
+
 ## 本地构建
 
 安装 Node.js 22 和 pnpm 10.25.0，在本项目目录执行：

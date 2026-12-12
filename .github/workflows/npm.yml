@@ -1,0 +1,82 @@
+name: CI and npm publish
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Check release version
+        if: github.event_name == 'release' && !github.event.release.prerelease
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$RELEASE_TAG" = "v$version"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: Build and pack
+        run: npm pack --pack-destination "$RUNNER_TEMP"
+      - name: Install the packed CLI in an empty directory
+        run: |
+          cd "$RUNNER_TEMP"
+          mv leejkee-qq-bot-*.tgz bot.tgz
+          mkdir smoke
+          cd smoke
+          npm install --prefix . --ignore-scripts --no-audit --no-fund ../bot.tgz
+          status=0
+          ./node_modules/.bin/qq-group-bot 2>startup.log || status=$?
+          test "$status" = 78
+          grep -q '缺少 BOT_APPID' startup.log
+          test -s init.config
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'release' && !github.event.release.prerelease
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/bot.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-package
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm install --global npm@11.21.3
+      - name: Stage with a bootstrap token or publish via trusted publishing
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [[ -n "$NODE_AUTH_TOKEN" ]]; then
+            npm stage publish ./bot.tgz --access public
+          else
+            npm publish ./bot.tgz --access public
+          fi

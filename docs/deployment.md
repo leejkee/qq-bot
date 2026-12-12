@@ -88,6 +88,33 @@ systemctl is-active qq-bot
 
 默认采用 Git 拉取方式部署已提交的代码。
 
+<a id="npm-install"></a>
+
+### 使用 npm 包更新已有服务
+
+首次发布后，由管理员在服务器准备独立的安装目录，交给部署账号管理。
+
+```bash
+install -d -o deploy-agent -g "$(id -gn deploy-agent)" -m 0755 /opt/qq-bot-npm
+```
+
+部署账号安装 GitHub Actions 构建的包。每次更新都在这个目录执行相同的命令。需要回退时将 `latest` 替换为指定版本。
+
+```bash
+npm install --prefix /opt/qq-bot-npm --save-exact @leejkee/qq-bot@latest
+npm list --prefix /opt/qq-bot-npm @leejkee/qq-bot
+```
+
+首次切换时，管理员用 `systemctl edit qq-bot.service` 添加以下覆盖配置。继续使用原工作目录 `/opt/qq-bot` 下的 `init.config`、原有环境文件和数据目录。启动前确认 `init.config` 已存在且运行账号可读。
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/bin/node /opt/qq-bot-npm/node_modules/@leejkee/qq-bot/dist/index.js
+```
+
+安装成功后，部署账号执行 `bash /opt/qq-bot/deploy/start.sh restart`，按第 8 节检查服务及日志。npm 部署使用上面的 `npm list` 结果记录运行版本。后续升级只需重复安装、重启和验收。
+
 ### 5.1 更新源码
 
 确认目标分支为 main 后执行：

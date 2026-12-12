@@ -7,7 +7,7 @@ import {loadRssSources} from './rss/config.js';
 
 const keys = ['BOT_APPID', 'BOT_SECRET', 'BOT_SANDBOX', 'LLM_CHAT_URL', 'LLM_API_KEY', 'LLM_MODEL'] as const;
 
-function readInitConfig(projectDir: string) {
+function readInitConfig(projectDir: string, template: string | URL) {
   const destination = join(projectDir, 'init.config');
   try {
     return readFileSync(destination, 'utf8');
@@ -21,7 +21,7 @@ function readInitConfig(projectDir: string) {
     const staging = mkdtempSync(join(projectDir, '.init-config-'));
     try {
       const copy = join(staging, 'init.config');
-      copyFileSync(join(projectDir, 'init.config.example'), copy);
+      copyFileSync(template, copy);
       // Publish a complete copy without replacing a file created by another startup.
       try {
         linkSync(copy, destination);
@@ -37,8 +37,9 @@ function readInitConfig(projectDir: string) {
   }
 }
 
-export function readStartupConfig(environment: NodeJS.ProcessEnv, projectDir = process.cwd()) {
-  const settings: Record<string, string | undefined> = parseEnv(readInitConfig(projectDir));
+export function readStartupConfig(environment: NodeJS.ProcessEnv, projectDir = process.cwd(),
+  template: string | URL = join(projectDir, 'init.config.example')) {
+  const settings: Record<string, string | undefined> = parseEnv(readInitConfig(projectDir, template));
   for (const key of keys) {
     if (Object.hasOwn(settings, key)) throw new Error(key + ' 应配置在 .env 中');
     settings[key] = environment[key];
