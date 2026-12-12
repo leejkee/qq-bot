@@ -4,6 +4,7 @@ import {createCompletion} from './llm.js';
 import {createGroupConversation} from './conversation.js';
 import {formatSystemPrompt} from './qq-reply-format.js';
 import {createQqRssSender} from './qq-rss-push.js';
+import {startCollectControl} from './rss/control.js';
 import {startRssPolling} from './rss/service.js';
 
 const consoleProbe = process.argv.slice(2).includes('--console-probe');
@@ -27,10 +28,12 @@ try {
   bot.self_id = self.id;
   bot.selfName = typeof self.username === 'string' ? self.username.trim().slice(0, 64) || undefined : undefined;
   await bot.receiver.start(bot.sessionManager);
-  const stopRss = startRssPolling(config.rssSources, config.dataDir, createQqRssSender(bot), complete);
+  const rss = startRssPolling(config.rssSources, config.dataDir, createQqRssSender(bot), complete);
+  const stopControl = await startCollectControl(rss.collect);
   const shutdown = async () => {
     try {
-      const rssStopped = stopRss();
+      stopControl?.();
+      const rssStopped = rss.stop();
       await bot.receiver.stop(bot.sessionManager);
       await Promise.allSettled([...bot.pendingReplies, rssStopped]);
       process.exit(0);

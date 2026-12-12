@@ -80,12 +80,15 @@ async function publish(
   }
 }
 
-export async function runRssTopic(group: RssSource[], dataDir: string, send: RssSender, signal: AbortSignal, complete?: RssCompletion) {
+export async function runRssTopic(
+  group: RssSource[], dataDir: string, send: RssSender, signal: AbortSignal,
+  complete?: RssCompletion, shouldDeliver = () => true
+) {
   const sources = group.filter(s => s.enabled);
   const store = await openRssStore(dataDir, group);
   const collectedAt = new Date().toISOString();
   const results = await Promise.allSettled(sources.map(source => collect(source, signal)));
-  if (signal.aborted) return;
+  signal.throwIfAborted();
   const previous = new Set(store.records);
   for (const [index, result] of results.entries()) {
     const source = sources[index];
@@ -98,6 +101,7 @@ export async function runRssTopic(group: RssSource[], dataDir: string, send: Rss
     }
     store.collect(source, result.value, collectedAt);
   }
+  let summaryFailed = false;
   if (complete && sources[0]?.llmSummary) {
     const active = new Set(sources.map(source => source.id));
     const pending = store.records.filter(r => active.has(r.sourceId) &&
@@ -105,22 +109,33 @@ export async function runRssTopic(group: RssSource[], dataDir: string, send: Rss
     const topic = sources[0].category;
     try {
       const stats = await summarizeNews(pending, complete, signal);
+      summaryFailed = !!stats && stats.updated < stats.requested;
       if (stats) log(stats.updated ? 'rss_summarized' : 'rss_summary_failed', sources[0], {topic, ...stats});
     } catch {
+      summaryFailed = true;
       if (!signal.aborted) log('rss_summary_failed', sources[0], {topic});
     }
   }
   await store.save();
-  if (signal.aborted) return;
-  // Serialize delivery checkpoints for all sources sharing this topic file.
+  signal.throwIfAborted();
+  const failed: string[] = [];
   for (const [index, source] of sources.entries()) {
     const records = store.records.filter(r => r.sourceId === source.id);
     const result = results[index];
     if (result.status === 'fulfilled') {
       log('rss_collected', source, {received: result.value.length, added: records.filter(r => !previous.has(r)).length});
-    }
-    await publish(source, records, store.save, send, signal);
+    } else failed.push(source.id);
   }
+  const report = {
+    topic: sources[0].category, sources: sources.length, failed, summaryFailed,
+    added: store.records.filter(r => !previous.has(r)).length, cached: store.records.length
+  };
+  if (shouldDeliver()) {
+    for (const source of sources) {
+      await publish(source, store.records.filter(r => r.sourceId === source.id), store.save, send, signal);
+    }
+  }
+  return report;
 }
 
 // Beijing time is UTC+8. Recalculate from wall time after each run to avoid drift.
@@ -139,19 +154,62 @@ export function startRssPolling(sources: RssSource[], dataDir: string, send: Rss
     if (!topics.has(topic)) topics.set(topic, []);
     topics.get(topic)!.push(source);
   }
-  const jobs = [...topics.values()].filter(group => group.some(s => s.enabled)).map(async group => {
+  for (const [id, group] of topics) {
+    if (!group.some(source => source.enabled)) topics.delete(id);
+  }
+
+  type Report = Awaited<ReturnType<typeof runRssTopic>>;
+  const active = new Map<string, Promise<Report>>();
+  const scheduled = new Set<string>();
+  function run(id: string, timer: boolean) {
+    // A timer arriving during manual collection takes over delivery for that same batch.
+    if (timer) scheduled.add(id);
+    const running = active.get(id);
+    if (running) return running;
+    const group = topics.get(id)!;
+    const job = runRssTopic(group, dataDir, send, signal, complete, () => scheduled.has(id)).finally(() => {
+      scheduled.delete(id);
+      active.delete(id);
+    });
+    active.set(id, job);
+    return job;
+  }
+
+  const jobs = [...topics].map(async ([id, group]) => {
     while (!signal.aborted) {
       await delay(untilNextRssRun(), undefined, {signal, ref: false}).catch(() => {});
       if (signal.aborted) return;
       try {
-        await runRssTopic(group, dataDir, send, signal, complete);
+        await run(id, true);
       } catch {
-        if (!signal.aborted) log('rss_poll_failed', group[0], {topic: group[0].category});
+        if (!signal.aborted) log('rss_poll_failed', group[0], {topic: id});
       }
     }
   });
-  return async () => {
-    controller.abort();
-    await Promise.allSettled(jobs);
+
+  return {
+    async collect(topic?: string) {
+      if (signal.aborted) return {status: 503, message: '服务正在停止'};
+      if (!topics.size) return {status: 409, message: '没有启用的 RSS 主题'};
+      if (topic && !topics.has(topic)) return {status: 404, message: '可用主题 ' + [...topics.keys()].join(', ')};
+      const ids = topic ? [topic] : [...topics.keys()];
+      const busy = ids.filter(id => active.has(id));
+      if (busy.length) return {status: 409, message: '正在采集 ' + busy.join(', ')};
+      const results = await Promise.allSettled(ids.map(id => run(id, false)));
+      const lines = results.map((result, index) => {
+        if (result.status === 'rejected') return ids[index] + ' 采集失败或已中止';
+        const r = result.value;
+        return r.topic + ' 来源成功 ' + (r.sources - r.failed.length) + '/' + r.sources +
+          '，新增 ' + r.added + '，缓存 ' + r.cached +
+          (r.failed.length ? '，失败来源 ' + r.failed.join(', ') : '') +
+          (r.summaryFailed ? '，部分中文标题未生成' : '');
+      });
+      const failed = results.some(r => r.status === 'rejected' || r.value.failed.length || r.value.summaryFailed);
+      return {status: failed ? 502 : 200, message: lines.join('\n')};
+    },
+    async stop() {
+      controller.abort();
+      await Promise.allSettled([...jobs, ...active.values()]);
+    }
   };
 }

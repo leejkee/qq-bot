@@ -187,6 +187,39 @@ systemctl status qq-bot --no-pager
 
 禁止执行未授权的 start、stop、enable、disable、daemon-reload 或其他系统服务管理命令。
 
+### 6.4 手动采集 RSS
+
+新版 `deploy/install.sh` 会一并安装和启用 `qq-bot.socket`。命令行客户端需要 curl 7.76 或以上版本。未启用该单元时，原有定时采集与聊天不受影响。
+
+已有服务器先由部署账号更新源码、构建，再由管理员一次性安装套接字单元。使用管理员控制的目录中审核过的同版本模板，若目标已存在，先比对内容。无需重跑初始化脚本或调整 sudoers。
+
+```bash
+(
+  set -eu
+  target=/etc/systemd/system/qq-bot.socket
+  if sudo test -e "$target"; then
+    sudo cmp deploy/qq-bot.socket "$target"
+  else
+    sudo install -m 0644 -o root -g root deploy/qq-bot.socket "$target"
+  fi
+  sudo systemctl daemon-reload
+  sudo systemctl enable qq-bot.socket
+)
+```
+
+安装完成后按 6.1 重启一次服务，使新进程接收 systemd 传入的监听描述符。确认 `systemctl is-active qq-bot.socket` 返回 active，启动日志有 `rss_control_ready`。此后使用 `deploy-agent` 执行以下命令，不需要 sudo 或重启。
+
+```bash
+cd /opt/qq-bot
+bash deploy/start.sh collect steam
+bash deploy/start.sh collect
+```
+
+- 仅使用本机 Unix Socket `/run/qq-bot-collect.sock`，归 `deploy-agent` 所有，权限 0600，无 TCP 监听。客户端无需读取密钥或写入缓存目录。
+- 使用进程启动时加载的配置，按主题合并来源、去重、生成中文标题并写入缓存。同一主题有任务运行时拒绝重叠请求，全部采集遇到忙碌主题时整次拒绝。
+- 手动采集不主动发群消息。配置了推送群的新增条目会进入正常投递队列。定时任务和手动任务重合时复用同一批数据并执行定时投递，不改变北京时间 00:00 和 12:00 的计划。
+- 命令按主题报告成功来源数、新增数、缓存数。来源或摘要失败时返回非零退出码，成功部分仍会保存。客户端最多等待 600 秒，断开连接不取消服务端采集。
+
 ## 7. 日志排查
 
 查看最近 100 条服务日志：
