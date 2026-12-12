@@ -186,7 +186,7 @@ bash deploy/start.sh collect steam
 
 新闻查询和主动推送使用 [QQ 原生 Markdown](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html)。每次查询将最多 5 篇新闻合并成一条消息，每篇选取一张未重复的配图，放在对应文字和原文链接下方。主动推送每篇一条消息，按 `push.images` 和 `push.maxImages` 嵌入图片。无图也使用 Markdown。新闻格式独立于聊天问答的 `QQBOT_REPLY_FORMAT`。
 
-QQ 平台直接转存图片，机器人不下载或上传新闻图片。会跳过已知内网地址和配置为可信的私有源同源图片。含图时开启 `force_verify_image_resource`。明确返回转存失败或图片超限时，去掉图片重发 Markdown。明确拒绝 Markdown 格式或权限时，用原始文字和链接降级。限流、审核、超时等情况不立即换格式重发。未确认成功的主动推送仍按下轮任务重试，升级前已发过正文的记录不会重复发送正文或补发旧图片。
+QQ 平台直接转存图片，机器人不下载或上传新闻图片。仅嵌入 HTTPS 图片，跳过已知内网地址和可信私有源的同源图片。优先使用 RSS 标注的图片宽高，缺失时按 640 × 360 显示。含图时开启 `force_verify_image_resource`。明确返回转存失败或图片超限时，去掉图片重发 Markdown。明确拒绝 Markdown 格式或权限时，用原始文字和链接降级。限流、审核、超时等情况不立即换格式重发。未确认成功的主动推送仍按下轮任务重试，升级前已发过正文的记录不会重复发送正文或补发旧图片。
 
 日志事件包括 `rss_collected`、`rss_collect_failed`、`rss_pushed`、`rss_push_failed` 和 `rss_markdown_fallback`。启用定时推送前，请先用测试群确认主动发言和图片上传可用。
 

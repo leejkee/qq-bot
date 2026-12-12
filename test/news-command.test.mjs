@@ -43,7 +43,7 @@ test('/news reads only recent items in the selected topic across sources', async
   assert.match(reply, /OpenAI1/);
   assert.match(reply, /Google DeepMind1/);
   assert.equal(reply.match(/https:\/\/news.example\/shared/g)?.length, 1);
-  assert.equal(reply.match(/^\d+\./gm)?.length, 5);
+  assert.equal(reply.match(/^\d+、/gm)?.length, 5);
   assert.doesNotMatch(reply, /过期条目|ScienceDaily/);
   assert.deepEqual(asked, []);
 });
@@ -216,7 +216,7 @@ test('/news keeps each lead image below its article in a single reply without fe
   t.after(() => server.close());
   const origin = 'http://127.0.0.1:' + server.address().port;
   const source = {...config.rssSources.find(s => s.category === 'ai'), url:origin+'/feed',
-    trustedOrigin:origin, imageLimit:0};
+    trustedOrigin:origin, name:'Phys.org Breaking News', imageLimit:0};
   config.rssSources = [source];
   const {bot, post, sent} = await openBot(t, config);
   await runRssTopic([source], config.dataDir, async () => assert.fail('unexpected push'), new AbortController().signal);
@@ -231,11 +231,12 @@ test('/news keeps each lead image below its article in a single reply without fe
   assert.deepEqual([body.msg_type,body.msg_id,body.msg_seq],[2,'photos',1]);
   assert.equal(body.content,undefined);
   assert.equal(body.markdown.force_verify_image_resource,true);
+  assert.ok(body.markdown.content.includes('【Phys.org Breaking News】'));
   const blocks = body.markdown.content.split('\n\n***\n\n');
   assert.equal(blocks.length,2);
   for (const name of ['Alpha','Beta']) {
     const block = blocks.find(b => b.includes('https://example.org/'+name));
-    assert.ok(block.endsWith('![配图](https://cdn.example/'+name+'.png)'));
+    assert.ok(block.endsWith('![配图 #640px #360px](https://cdn.example/'+name+'.png)'));
     assert.doesNotMatch(block,/internal|extra.png/);
   }
   assert.equal(await readFile(path,'utf8'), before);

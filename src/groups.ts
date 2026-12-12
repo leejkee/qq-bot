@@ -3,7 +3,7 @@ import type { Config } from './config.js';
 import type { GroupConversation } from './conversation.js';
 import { GroupMessageStore, type GroupSnapshot } from './group-messages.js';
 import { GroupReplyQueue } from './group-reply-queue.js';
-import {sendRssNews} from './qq-rss-push.js';
+import {isRssImageRejection, sendRssNews} from './qq-rss-push.js';
 import {readNews} from './rss/news.js';
 import { readQuestionImageUrls } from './qq-images.js';
 import { groupReplyBody, isMarkdownRejection, MarkdownRejected, markdownToText, type ReplyFormat } from './qq-reply-format.js';
@@ -195,8 +195,8 @@ export function createGroupBot(
           sandbox: config.sandbox
         }));
       }
-      if (msgType === 2 && verifyImages &&
-          (status === 400 || status === 422) && (data?.code === 304010 || data?.code === 503018)) {
+      if (msgType === 2 && (status === 400 || status === 422) &&
+          (data?.code === 503016 || (verifyImages && isRssImageRejection(data?.code)))) {
         throw new MarkdownRejected(data.code);
       }
       if (isMarkdownRejection(msgType, status, data?.code)) throw new MarkdownRejected(data.code);
@@ -227,7 +227,7 @@ export function createGroupBot(
       try {
         return await reply(format === 'text' ? markdownToText(text) : text, sequence, format);
       } catch (error) {
-        if (format !== 'markdown' || !(error instanceof MarkdownRejected)) throw error;
+        if (format !== 'markdown' || !(error instanceof MarkdownRejected) || error.code === 503016) throw error;
         logStage('qq_markdown_fallback', since, {qq_code: error.code});
         return reply(markdownToText(text), sequence);
       }
@@ -261,7 +261,8 @@ export function createGroupBot(
         }
         logStage('qq_news_replied', started, {source: 'rss', topic, result: result.kind});
       } catch (error) {
-        logStage('qq_news_reply_failed', started, {qq_code: replyErrorCode(error)});
+        logStage('qq_news_reply_failed', started, {topic, qq_code: replyErrorCode(error),
+          error_type: error instanceof Error ? error.name : 'unknown'});
       }
       return;
     }

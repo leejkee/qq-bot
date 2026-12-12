@@ -130,7 +130,7 @@ test('RSS pushes each story as one Markdown message and checkpoints the entire s
   assert.deepEqual(sent.map(body => body.msg_type), [2]);
   assert.match(sent[0].markdown.content, /News with media\nFirst line Second line\n来源：Example · Reporter/);
   assert.match(sent[0].markdown.content, /\[阅读原文\]\(https:\/\/publisher\.example\/articles\/1\)/);
-  assert.match(sent[0].markdown.content, /!\[配图\]\(https:\/\/publisher\.example\/hero.jpg\)/);
+  assert.match(sent[0].markdown.content, /!\[配图 #640px #360px\]\(https:\/\/publisher\.example\/hero.jpg\)/);
   assert.doesNotMatch(sent[0].markdown.content, /127\.0\.0\.1/);
   assert.equal(sent[0].markdown.force_verify_image_resource, true);
   assert.equal(sent[0].msg_id, undefined);
@@ -153,7 +153,7 @@ test('RSS pushes each story as one Markdown message and checkpoints the entire s
 
 test('RSS retries only confirmed image or Markdown rejections and preserves the reply ID', async () => {
   const bot = createGroupBot(readConfig(env), async () => assert.fail());
-  const article = {text:'Title ![injected](https://bad.example)', imageLimit:2,
+  const article = {media:[{url:'https://cdn.example/b.png',attributes:{width:'500',height:'400'}}],text:'Title ![injected](https://bad.example)', imageLimit:2,
     imageUrls:['http://127.0.0.1/a','https://cdn.example/a(1).png','https://cdn.example/b.png']};
   const sent = [];
   let errors;
@@ -171,7 +171,7 @@ test('RSS retries only confirmed image or Markdown rejections and preserves the 
   await run();
   assert.deepEqual(sent.map(m => [m.msg_type,m.msg_id,m.msg_seq]), [[2,'ref',1],[2,'ref',1],[0,'ref',1]]);
   assert.match(sent[0].markdown.content,/a%281%29.png/);
-  assert.match(sent[0].markdown.content,/b.png/);
+  assert.match(sent[0].markdown.content,/#500px #400px.*b.png/);
   assert.doesNotMatch(sent[0].markdown.content,/127\.0\.0\.1|!\[injected/);
   assert.doesNotMatch(sent[1].markdown.content,/cdn.example/);
   assert.equal(sent[2].content,'Topic\n\n' + article.text);
@@ -181,6 +181,22 @@ test('RSS retries only confirmed image or Markdown rejections and preserves the 
   assert.equal(sent.length,2);
   assert.equal(sent[1].msg_type,2);
   assert.doesNotMatch(sent[1].markdown.content,/cdn.example/);
+  sent.length = 0;
+  errors = [40034141];
+  await sendRssNews(bot, 'group', [{text:'新闻标题\nhttps://news.example/', link:'https://news.example/',
+    imageUrls:['http://cdn.example/insecure.png','https://cdn.example/ai.png'],imageLimit:1}],
+    undefined,{heading:'AI',messageId:'ai'});
+  assert.equal(sent.length,2);
+  assert.match(sent[0].markdown.content,/https:\/\/cdn.example\/ai.png/);
+  assert.equal(sent[0].markdown.force_verify_image_resource,true);
+  assert.deepEqual(sent[1], {msg_id:'ai',msg_seq:1,msg_type:2,
+    markdown:{content:'## AI\n\n新闻标题\n[阅读原文](https://news.example/)'}});
+  sent.length = 0;
+  errors = [503016];
+  await sendRssNews(bot, 'group', [{text:'新闻标题\nhttps://news.example/', link:'https://news.example/',
+    imageUrls:[],imageLimit:1}],undefined,{heading:'AI',messageId:'ai'});
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], {msg_id:'ai',msg_seq:1,msg_type:0,content:'AI\n\n新闻标题'});
   for (const code of ['timeout',304080,304049,12345]) {
     sent.length = 0;
     errors = [code];

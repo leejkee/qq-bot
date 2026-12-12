@@ -3,8 +3,22 @@ import {MarkdownRejected} from './qq-reply-format.js';
 import {publicRssUrl} from './rss/http.js';
 import type {RssMessage, RssSender} from './rss/service.js';
 
+export function isRssImageRejection(code: unknown) {
+  return code === 304010 || code === 40034141 || code === 503018;
+}
+
 function escapeText(text: string) {
-  return text.replace(/[<>]/g, '').replace(/[\\*_`~\[\]#!|]/g, '\\$&');
+  // QQ interprets backslash-escaped square brackets as display math.
+  return text.replace(/[<>]/g, '').replace(/\[/g, '【').replace(/\]/g, '】')
+    .replace(/^([0-9]+)\. /gm, '$1、').replace(/[\\*_`~#!|]/g, '\\$&');
+}
+
+function imageSize(article: RssMessage, url: string) {
+  const attrs = article.media?.find(entry => entry.url === url)?.attributes;
+  const width = Number(attrs?.width);
+  const height = Number(attrs?.height);
+  const valid = (n: number) => Number.isInteger(n) && n > 0 && n <= 16384;
+  return valid(width) && valid(height) ? '#' + width + 'px #' + height + 'px' : '#640px #360px';
 }
 
 function destination(url: string) {
@@ -22,9 +36,9 @@ function render(articles: RssMessage[], heading?: string) {
     for (const raw of article.imageUrls) {
       if (images.length >= article.imageLimit) break;
       const image = publicRssUrl(raw, trustedOrigin);
-      if (!image || seen.has(image)) continue;
+      if (!image?.startsWith('https://') || seen.has(image)) continue;
       seen.add(image);
-      images.push('![配图](' + destination(image) + ')');
+      images.push('![配图 ' + imageSize(article, raw) + '](' + destination(image) + ')');
     }
     return {body, images};
   });
@@ -51,7 +65,15 @@ export async function sendRssNews(
       }}, signal);
     } catch (error) {
       if (!(error instanceof MarkdownRejected)) throw error;
-      const imageError = error.code === 304010 || error.code === 503018;
+      if (error.code === 503016) {
+        const lines = articles.map(a => a.link ? a.text.replaceAll(a.link, '') : a.text)
+          .map(line => line.replace(/https?:\/\/\S+/gi, '').trim()).filter(Boolean);
+        if (!lines.length) throw error;
+        console.info(JSON.stringify({stage: 'rss_markdown_fallback', qq_code: error.code, fallback: 'without_links'}));
+        return bot.postGroupMessage(groupId, {...reference, msg_type: 0,
+          content: [reply?.heading, ...lines].filter(Boolean).join('\n\n')}, signal);
+      }
+      const imageError = isRssImageRejection(error.code);
       if (imageError && !images) throw error;
       console.info(JSON.stringify({stage: 'rss_markdown_fallback', qq_code: error.code,
         fallback: imageError ? 'without_images' : 'text'}));
