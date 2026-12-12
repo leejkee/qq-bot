@@ -1,7 +1,23 @@
 {
-  "name": "qq-group-bot",
+  "name": "@leejkee/qq-bot",
   "version": "0.1.0",
-  "private": true,
+  "description": "QQ group chatbot with LLM replies and configurable RSS news feeds",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leejkee/qq-bot.git"
+  },
+  "bin": {
+    "qq-group-bot": "dist/index.js"
+  },
+  "files": [
+    "dist/**/*.js",
+    "init.config.example",
+    "rss-sources.example.json"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "packageManager": "pnpm@10.25.0",
   "engines": {
@@ -13,6 +29,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.mjs",
     "build": "tsc",
+    "prepack": "pnpm build",
     "start": "node dist/index.js",
     "probe": "node --env-file=.env --import tsx src/index.ts --console-probe"
   },

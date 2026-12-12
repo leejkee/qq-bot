@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import {readStartupConfig} from './config.js';
 import {createGroupBot} from './groups.js';
 import {createCompletion} from './llm.js';
@@ -9,7 +10,12 @@ import {startRssPolling} from './rss/service.js';
 
 const consoleProbe = process.argv.slice(2).includes('--console-probe');
 function load() {
-  try { return readStartupConfig({...process.env, NODE_ENV: consoleProbe ? 'development' : process.env.NODE_ENV ?? 'production'}); }
+  try {
+    return readStartupConfig(
+      {...process.env, NODE_ENV: consoleProbe ? 'development' : process.env.NODE_ENV ?? 'production'},
+      process.cwd(), new URL('../init.config.example', import.meta.url)
+    );
+  }
   catch (error) {
     console.error(error instanceof Error ? error.message : '配置无效');
     process.exit(78);
