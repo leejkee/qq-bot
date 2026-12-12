@@ -1,0 +1,13 @@
+[Unit]
+Description=QQ Bot local RSS collection control
+PartOf=qq-bot.service
+
+[Socket]
+ListenStream=/run/qq-bot-collect.sock
+SocketUser=deploy-agent
+SocketMode=0600
+FileDescriptorName=qq-bot-collect
+RemoveOnStop=yes
+
+[Install]
+WantedBy=qq-bot.service
