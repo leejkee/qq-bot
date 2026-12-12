@@ -55,9 +55,12 @@ flowchart TD
     rss --> rssText
     news --> rssState
     rss -->|解析 Feed| rssParser
+    rss -->|按主题生成中文标题| rssSummary["rss/summary.ts"]
+    rssSummary -->|禁用搜索和链接读取| llm
     rss -->|记录条目和投递进度| rssState
     rss -->|待发文字和图片| rssSender
-    rssSender -->|上传图片并主动发送| qq
+    groups -->|新闻查询附图| rssSender
+    rssSender -->|上传图片并发送| qq
     reply -->|前台调试命中探针| probe
     reply -->|组装请求体，按需降级为纯文本| format
     reply -->|发送关联原消息的回复| qq
@@ -93,12 +96,11 @@ pnpm build
 
 在 QQ 开放平台的「高级设置 → 菜单与指令 → 群聊场景」添加 `/news` 和 `/help`。如果只订阅群内 @ 事件，手动查询时在命令前 @ 机器人，例如 `@机器人 /news science`。
 
-主题来自启动时加载的 JSON。示例清单包含以下 6 个主题、13 个来源。查询合并同一主题下已启用来源的本地记录，按时间倒序返回近 7 天最多 5 条，文字由该主题的查询模板决定。首次采集完成前可能返回暂无新闻。
+主题来自启动时加载的 JSON。示例清单包含以下 5 个主题、12 个来源。查询合并同一主题下已启用来源的本地记录，按时间倒序返回近 7 天最多 5 条，文字由该主题的查询模板决定。首次采集完成前可能返回暂无新闻。
 
 | 命令参数 | 来源 |
 | --- | --- |
 | `steam` | Steam 商店国区精选特惠，Bot 直接读取商店 JSON 并过滤过期优惠 |
-| `jandan` | RSSHub 的煎蛋无聊图热榜 |
 | `ai` | OpenAI、Google DeepMind、Hugging Face、MIT Technology Review AI |
 | `engineering` | IEEE Spectrum、MIT Engineering |
 | `science` | ScienceDaily、Phys.org、Quanta Magazine |
@@ -115,26 +117,28 @@ RSS 默认关闭。**升级前依赖内置清单的部署，需要显式配置�
 1. 复制项目根目录的 [rss-sources.example.json](rss-sources.example.json) 为自己的 `rss-sources.json`。本地默认放在 `./config/`，标准 systemd 部署默认放在 `/etc/qq-bot/`。
 2. 在实际使用的 `init.config` 中加入 `RSS_SOURCES_FILE=rss-sources.json`。开发环境编辑项目根目录的文件，标准生产部署编辑 `/opt/qq-bot/init.config`。相对路径从 `QQBOT_CONFIG_DIR` 解析，也可填写运行账号可读的绝对路径。
 3. 按主题设置展示方式，再填写来源。只需群内查询时，保留示例中的空 `targetGroups`。需要主动推送时，填写群 Webhook 事件中的 `d.group_openid`，并确认机器人已获得群内主动发言权限。
-4. 重启 Bot。用 `@机器人 /news` 检查菜单，用 `@机器人 /news jandan` 查询指定主题。标准部署可用 `bash deploy/start.sh logs` 查看日志。`rss_collected` 表示来源采集成功。文件无法读取、JSON 或字段无效时，本次启动停用整个 RSS 模块，日志 `rss_config_failed` 包含文件路径和原因；群聊问答仍可使用。
+4. 重启 Bot。用 `@机器人 /news` 检查菜单，用 `@机器人 /news ai` 查询指定主题。标准部署可用 `bash deploy/start.sh logs` 查看日志。`rss_collected` 表示来源采集成功。文件无法读取、JSON 或字段无效时，本次启动停用整个 RSS 模块，日志 `rss_config_failed` 包含文件路径和原因；群聊问答仍可使用。
 
-下面的完整清单每 30 分钟采集煎蛋。手动查询只列标题和链接。填入实际群 OpenID 后，每轮向该群最多推送一条，每条先发文字，再发最多三张图片。
+所有启用的来源按北京时间（UTC+8）每天 00:00 和 12:00 采集并处理推送。启动或重启后等待下一个时间点，停机期间错过的批次不补跑。旧配置中的 `pollMinutes` 会被忽略。
+
+下面的清单以 OpenAI 为例。手动查询先列标题和链接，有图时再发送图片。填入实际群 OpenID 后，每轮向该群最多推送一条，每条先发文字，再发最多三张图片。
 
 ```json
 {
   "topics": [
     {
-      "id": "jandan",
-      "name": "煎蛋无聊图",
+      "id": "ai",
+      "llmSummary": true,
+      "name": "AI 资讯",
       "query": { "template": "{index}. {title}\n{link}" },
       "push": { "template": "{title}\n来源：{source}\n{link}", "images": "all", "maxImages": 3 },
       "sources": [
         {
-          "id": "jandan-top",
-          "name": "煎蛋无聊图热榜",
+          "id": "ai-openai",
+          "name": "OpenAI",
           "type": "feed",
-          "url": "https://rsshub.app/jandan/top",
+          "url": "https://openai.com/news/rss.xml",
           "targetGroups": ["YOUR_GROUP_OPENID"],
-          "pollMinutes": 30,
           "pushLimit": 1
         }
       ]
@@ -146,21 +150,34 @@ RSS 默认关闭。**升级前依赖内置清单的部署，需要显式配置�
 | 设置 | 用法 |
 | --- | --- |
 | 主题 `id`、`name`、`sources` | 命令参数、菜单显示名称、订阅源数组。主题 ID 和来源 ID 分别唯一，以小写字母或数字开头，可包含下划线和连字符，最多 64 个字符 |
+| 主题 `llmSummary` | 设为 `true` 时在定时采集后批量生成中文标题，省略或设为 `false` 时使用原始标题 |
 | 主题 `query.template` | 每条查询结果的纯文本格式。默认显示序号、来源、标题和原文链接 |
 | 主题 `push.template` | 每条主动推送的纯文本格式。默认显示标题、摘要、来源和原文链接 |
 | 主题 `push.images`、`push.maxImages` | `none` 仅发文字（默认），`first` 发首图，`all` 按提取顺序发图。图片上限默认 3，范围 0 至 10。无图时只发文字，原始图片 URL 始终保留 |
 | 来源 `id`、`name`、`url`、`type` | 记录标识、显示名称、HTTP(S) 订阅地址、解析方式。`type` 默认 `feed`，自动识别 RSS 和 Atom。Steam 商店特惠 JSON 使用 `steam-specials` |
-| 来源 `enabled`、`pollMinutes` | 默认启用。启动时立即采集，每轮采集和投递后等待 1 至 1440 分钟，默认 30 |
+| 来源 `enabled` | 默认启用。设为 `false` 后停止采集、查询和推送该来源 |
 | 来源 `targetGroups`、`pushLimit` | 目标群 OpenID 数组，省略或填 `[]` 表示仅采集。每轮每群最多尝试投递的条目数为 1 至 20，默认 3 |
 | 来源 `allowPrivateOrigin` | 自建内网 RSSHub 时可设为 `true`，仅放行该来源的协议、主机和端口。默认关闭 |
+
+**中文标题**  示例清单为 AI、工程技术、科学和医学开启了 `llmSummary`，Steam 折扣关闭。已有部署请在实际的 `rss-sources.json` 中逐个主题设置该字段，重启后下一轮采集生效。旧版来源数组默认不启用。
+
+每个主题完成去重和容量裁剪后，每轮最多发起一次模型请求。仅提交缺少中文标题的条目编号和标题，标题为空时取 RSS 纯文本，单条最多 400 字符。使用现有 LLM 配置和独立提示词，关闭联网搜索和链接读取，不访问原文章或下载图片。无待处理内容时不调用模型。
+
+中文标题保存在 `item.zhTitle`，原文和媒体信息不变。查询和推送模板的 `{title}` 在开启时优先使用中文标题，`{summary}` 仍为原始 RSS 摘要。模型失败时照常保存原文，后续采集只补处理池中尚未成功的条目。日志可查看 `rss_summarized` 和 `rss_summary_failed`。群内查询不会触发模型请求。
 
 模板支持 `{title}`、`{summary}`（最多 350 字的纯文本）、`{source}`、`{author}`、`{publishedAt}`、`{link}`。查询模板还支持 `{index}`。JSON 字符串用 `\n` 换行。若一行的字段全部缺失，整行省略，例如没有作者时会省略 `作者：{author}`。整段为空时回退到条目标题。
 
 要停用 RSS，可注释路径或使用 `{"topics":[]}`。旧版来源数组仍可显式加载，按 `category` 分组并以分类值作主题名，继续使用原有图片上限。迁移到新结构时保留来源 `id` 即可沿用已有采集记录和投递进度。已入队条目继续使用入队时的图片数量。
 
-采集保留 HTML、纯文本、GUID、链接、作者、时间及媒体 URL。每个源的采集记录和逐群投递进度保存在 `QQBOT_DATA_DIR/rss/`，生产默认 `/var/lib/qq-bot/rss/`。首次采集也会投递已有条目，每轮按上限发送。新增目标群从后续采集到的新条目开始接收。定时推送和群内查询共享这些采集记录。
+采集保留 HTML、纯文本、GUID、链接、作者、时间及媒体 URL。每个主题独立存储在 `QQBOT_DATA_DIR/rss/topic-<主题ID>.json`，生产默认目录为 `/var/lib/qq-bot/rss/`。同一主题的所有来源合计最多保留 **14 篇新闻**，按发布时间淘汰最旧的文章，缺少发布时间时采用采集时间。每天两轮采集，每轮新增一篇时约覆盖一周，多篇时覆盖时间会缩短。查询仍限制在近 7 天内。
 
-投递时先发送模板生成的文字，再按策略发送图片。图片按需从源读取并通过 QQ 富媒体接口上传，图片字节在内存中使用。失败后下一轮继续，已确认成功的文字和图片会跳过。单张图片连续失败 3 次后跳过该图并记录日志。若 QQ 已接受请求但本地还没来得及保存回执就中断，恢复时可能重复发送该部分。
+同主题各来源并行下载，合并后统一保存。保留每个来源上次成功采集的条目标识，避免无日期的旧文章反复进入缓存。文章淘汰时一起移除其未完成的投递任务。首次读取时，若主题文件不存在，会从旧的 `source-<来源ID>.json` 加载记录和投递进度，下一轮采集写入主题文件。旧文件保留作备份，此后不再更新。
+
+首次采集也会投递已有条目，每轮按上限发送。新增目标群从后续采集到的新条目开始接收。定时推送和群内查询共享这些采集记录。
+
+采集阶段只解析图片 URL，不预下载图片。群内 `/news <主题>` 先回复文字，再按文章顺序逐张下载并回复最多 4 张不同的图片，无图时只发文字。每张上限 3 MiB，整轮图片处理限时 30 秒。图片字节和上传用的 Base64 仅在内存中处理，不写入缓存。失败时记录 `qq_news_image_failed`，跳过该图。查询附图独立于主动推送的 `push.images` 设置。
+
+主动推送时先发送模板生成的文字，再按策略发送图片。图片按需从源读取并通过 QQ 富媒体接口上传，图片字节在内存中使用。失败后下一轮继续，已确认成功的文字和图片会跳过。单张图片连续失败 3 次后跳过该图并记录日志。若 QQ 已接受请求但本地还没来得及保存回执就中断，恢复时可能重复发送该部分。
 
 日志事件包括 `rss_collected`、`rss_collect_failed`、`rss_pushed`、`rss_push_failed` 和 `rss_image_skipped`。启用定时推送前，请先用测试群确认主动发言和图片上传可用。
 

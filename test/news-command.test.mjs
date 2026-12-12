@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {runRssTopic} from '../src/rss/service.ts';
 import {createPrivateKey, sign} from 'node:crypto';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, rm, mkdir, writeFile, readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import test from 'node:test';
@@ -18,13 +20,13 @@ async function isolatedConfig(t) {
   return readConfig({...env, QQBOT_DATA_DIR: dataDir});
 }
 
-test('/news reads only recent items in the selected topic across local stores', async t => {
+test('/news reads only recent items in the selected topic across sources', async t => {
   const config = await isolatedConfig(t);
   const ai = config.rssSources.filter(s => s.category === 'ai');
   assert.equal(ai.length, 4);
   assert.ok(config.rssSources.every(s => s.enabled && !s.targetGroups.length));
   for (const [i, source] of [ai[0], ai[1], config.rssSources.find(s => s.category === 'science')].entries()) {
-    const store = await openRssStore(config.dataDir, source.id);
+    const store = await openRssStore(config.dataDir, [source]);
     const items = Array.from({length: 6}, (_, n) => ({
       key: String(n), title: source.name + n, publishedAt: new Date(Date.now() - (n * 100 + i + 1) * 1000).toISOString(),
       link: 'https://news.example/' + (n === 0 ? 'shared' : i + '-' + n), text: '', html: '', imageUrls: [], media: []
@@ -73,6 +75,7 @@ async function openBot(t, config) {
   bot.request.defaults.adapter=async request=>{
     const body=JSON.parse(request.data);
     sent.push([request.url,body]);
+    if (request.url.endsWith('/files')) return {data:{file_info:'upload'},status:200,headers:{},config:request};
     return {data:{id:'reply-'+body.msg_id+'-'+body.msg_seq},status:200,headers:{},config:request};
   };
   const server=bot.receiver.handler.server;
@@ -108,7 +111,7 @@ test('/help and /news list the topic commands without calling the model', async 
   await Promise.all(bot.pendingReplies);
   const replies = Object.fromEntries(sent.map(([, reply]) => [reply.msg_id, reply.content]));
   assert.doesNotMatch(replies.help, /\/sgn/);
-  for (const topic of ['steam', 'jandan', 'ai', 'engineering', 'science', 'medicine']) {
+  for (const topic of ['steam', 'ai', 'engineering', 'science', 'medicine']) {
     assert.ok(replies.help.includes(`/news ${topic} —`));
     assert.ok(replies.menu.includes(`/news ${topic} —`));
   }
@@ -139,4 +142,98 @@ test('signed group news commands report empty local stores without calling the m
   await post('prompt','<@!self> 普通问答','GROUP_AT_MESSAGE_CREATE');
   await Promise.all(bot.pendingReplies);
   assert.deepEqual(asked,['普通问答']);
+});
+
+test('topic pool retains 14 articles across sources and isolates other topics after restart', async t => {
+  const {dataDir, rssSources} = await isolatedConfig(t);
+  const ai = rssSources.filter(s => s.category === 'ai');
+  const science = rssSources.filter(s => s.category === 'science');
+  const article = n => ({key:String(n), title:String(n), imageUrls:[], text:'', html:'', media:[],
+    publishedAt:new Date(Date.now() - (30 - n) * 1000).toISOString()});
+  const pool = await openRssStore(dataDir, ai);
+  const other = await openRssStore(dataDir, science);
+  const now = new Date().toISOString();
+  other.collect(science[0], [article(0)], now);
+  await other.save();
+  pool.collect(ai[0], Array.from({length: 8}, (_, n) => article(2*n)), now);
+  pool.collect(ai[1], Array.from({length: 8}, (_, n) => article(2*n+1)), now);
+  await pool.save();
+  const reopened = await openRssStore(dataDir, ai);
+  assert.deepEqual(reopened.records.map(r => r.item.key), Array.from({length:14}, (_, n) => String(n+2)));
+  reopened.collect(ai[0], [article(16), article(14), article(0)], now);
+  await reopened.save();
+  assert.deepEqual((await openRssStore(dataDir, ai)).records.map(r => r.item.key),
+    Array.from({length:14}, (_, n) => String(n+3)));
+  assert.deepEqual((await openRssStore(dataDir, science)).records.map(r => r.item.key), ['0']);
+});
+
+test('an unchanged undated feed cannot cycle evicted articles back into the pool', async t => {
+  const {dataDir, rssSources} = await isolatedConfig(t);
+  const group = rssSources.filter(s => s.category === 'ai');
+  const items = Array.from({length:30}, (_, n) => ({key:String(n), imageUrls:[]}));
+  for (const date of ['2026-12-11T00:00:00Z', '2026-12-11T12:00:00Z']) {
+    const pool = await openRssStore(dataDir, group);
+    pool.collect(group[0], items, date);
+    await pool.save();
+    assert.deepEqual(pool.records.map(r => r.item.key), items.slice(0,14).reverse().map(i => i.key));
+  }
+});
+
+test('legacy sources merge into a bounded topic file without resetting pending images', async t => {
+  const {dataDir, rssSources} = await isolatedConfig(t);
+  const group = rssSources.filter(s => s.category === 'ai');
+  const directory = join(dataDir, 'rss');
+  await mkdir(directory);
+  for (const [i, source] of group.slice(0,2).entries()) {
+    const records = Array.from({length:10}, (_, n) => ({
+      item:{key:String(n)}, collectedAt:new Date((i*10+n)*1000).toISOString(),
+      imageCount:2, deliveries:[{groupId:'group', nextPart:2, imageAttempts:1}]
+    }));
+    await writeFile(join(directory, 'source-' + source.id + '.json'), JSON.stringify({version:1, records}));
+  }
+  const pool = await openRssStore(dataDir, group);
+  await pool.save();
+  const state = JSON.parse(await readFile(join(directory, 'topic-ai.json'), 'utf8'));
+  assert.equal(state.records.length, 14);
+  assert.equal(state.records[0].item.key, '6');
+  assert.equal(state.records[0].sourceId, group[0].id);
+  assert.equal(state.records.at(-1).sourceId, group[1].id);
+  assert.equal(state.records.at(-1).deliveries[0].nextPart, 2);
+});
+
+test('/news fetches images only on demand and keeps the text reply when an image fails', async t => {
+  const config = await isolatedConfig(t);
+  const requests = [];
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWnUAAAAASUVORK5CYII=';
+  const server = createServer((req, res) => {
+    requests.push(req.url);
+    if (req.url === '/feed') {
+      const html = ['bad','a','a','b','c','d'].map(name => '<img src="/'+name+'.png">').join('');
+      res.end('<rss version="2.0"><channel><title>Images</title><item><title>Photo</title>' +
+        '<description><![CDATA[' + html + ']]></description></item></channel></rss>');
+    } else res.end(req.url === '/bad.png' ? 'invalid' : Buffer.from(png, 'base64'));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const source = {...config.rssSources.find(s => s.category === 'ai'), url:origin+'/feed',
+    trustedOrigin:origin, imageLimit:0};
+  config.rssSources = [source];
+  const {bot, post, sent, logs} = await openBot(t, config);
+  await runRssTopic([source], config.dataDir, async () => assert.fail('unexpected push'), new AbortController().signal);
+  assert.deepEqual(requests, ['/feed']);
+  const path = join(config.dataDir,'rss','topic-ai.json');
+  const before = await readFile(path, 'utf8');
+  await post('photos', '/news ai');
+  await Promise.all(bot.pendingReplies);
+  assert.deepEqual(requests, ['/feed','/bad.png','/a.png','/b.png','/c.png']);
+  assert.match(sent[0][1].content, /Photo/);
+  const messages = sent.filter(([path]) => path.endsWith('/messages')).map(([,body]) => body);
+  assert.deepEqual(messages.map(m => [m.msg_type,m.msg_id,m.msg_seq]),
+    [[0,'photos',1],[7,'photos',3],[7,'photos',4],[7,'photos',5]]);
+  assert.equal(sent[1][1].file_data, png);
+  assert.equal(messages[1].media.file_info, 'upload');
+  assert.equal(logs.filter(l => l.stage === 'qq_news_image_failed').length, 1);
+  assert.equal(await readFile(path,'utf8'), before);
+  assert.ok(!before.includes(png));
 });

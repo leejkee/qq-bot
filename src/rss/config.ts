@@ -10,9 +10,9 @@ export type RssSource = {
   enabled: boolean;
   category: string;
   topicName: string;
+  llmSummary: boolean;
   queryTemplate: string;
   pushTemplate?: string;
-  pollMinutes: number;
   targetGroups: string[];
   pushLimit: number;
   imageLimit: number;
@@ -49,7 +49,7 @@ export function readRssSources(path: string | URL): RssSource[] {
     throw new Error('无法读取或解析 JSON');
   }
   const ids = new Set<string>();
-  type Presentation = Pick<RssSource, 'category' | 'topicName' | 'queryTemplate' | 'pushTemplate' | 'imageLimit'>;
+  type Presentation = Pick<RssSource, 'category' | 'topicName' | 'llmSummary' | 'queryTemplate' | 'pushTemplate' | 'imageLimit'>;
   function source(row: Record<string, unknown>, where: string, presentation: Presentation, format: unknown): RssSource {
     const id = uniqueId(row.id, ids, where + '.id');
     const at = where + '(' + id + ')';
@@ -65,7 +65,6 @@ export function readRssSources(path: string | URL): RssSource[] {
     }
     return {...presentation, id, name: text(row.name, at + '.name'), url: url.href, format, enabled,
       targetGroups: [...new Set<string>(groups)], trustedOrigin: row.allowPrivateOrigin ? url.origin : undefined,
-      pollMinutes: integer(row.pollMinutes, 30, 1, 1440, at + '.pollMinutes'),
       pushLimit: integer(row.pushLimit, 3, 1, 20, at + '.pushLimit')};
   }
 
@@ -74,7 +73,7 @@ export function readRssSources(path: string | URL): RssSource[] {
       const at = 'sources[' + i + ']';
       const row = object(value, at);
       const category = text(row.category, at + '.category');
-      return source(row, at, {category, topicName: category, queryTemplate: readTemplate(undefined, 'query', at),
+      return source(row, at, {category, topicName: category, llmSummary: false, queryTemplate: readTemplate(undefined, 'query', at),
         imageLimit: integer(row.imageLimit, 3, 0, 10, at + '.imageLimit')
       }, row.format ?? 'feed');
     });
@@ -92,7 +91,9 @@ export function readRssSources(path: string | URL): RssSource[] {
     const images = push.images === undefined ? 'none' : push.images;
     if (images !== 'none' && images !== 'first' && images !== 'all') throw new Error(at + '.push.images 无效');
     const maxImages = integer(push.maxImages, 3, 0, 10, at + '.push.maxImages');
-    const presentation = {category, topicName: text(topic.name, at + '.name'),
+    const llmSummary = topic.llmSummary === undefined ? false : topic.llmSummary;
+    if (typeof llmSummary !== 'boolean') throw new Error(at + '.llmSummary 无效');
+    const presentation = {category, llmSummary, topicName: text(topic.name, at + '.name'),
       imageLimit: images === 'none' ? 0 : images === 'first' ? Math.min(1, maxImages) : maxImages,
       queryTemplate: readTemplate(query.template, 'query', at + '.query.template'),
       pushTemplate: readTemplate(push.template, 'push', at + '.push.template')};
