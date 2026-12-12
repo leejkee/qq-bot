@@ -3,6 +3,7 @@ import type { Config } from './config.js';
 import type { GroupConversation } from './conversation.js';
 import { GroupMessageStore, type GroupSnapshot } from './group-messages.js';
 import { GroupReplyQueue } from './group-reply-queue.js';
+import {sendRssImage} from './qq-rss-push.js';
 import {readNews} from './rss/news.js';
 import { readQuestionImageUrls } from './qq-images.js';
 import { groupReplyBody, isMarkdownRejection, MarkdownRejected, markdownToText, type ReplyFormat } from './qq-reply-format.js';
@@ -245,10 +246,30 @@ export function createGroupBot(
           return;
         }
         logStage('qq_news_requested', started, {topic});
-        const result = await readNews(topic, sources, config.dataDir ?? './data');
-        await reply(result.kind === 'ok' ? result.message
-          : result.kind === 'empty' ? '该主题近 7 天暂无已采集的新闻。'
-          : '暂时无法读取本地 RSS 记录，请稍后再试。', 1);
+        const result = await readNews(topic, config.rssSources ?? [], config.dataDir ?? './data');
+        if (result.kind === 'ok') {
+          await reply([result.heading, ...result.articles.map(article => article.text)].join('\n\n'), 1);
+          // Reserve the first reply for text, then send at most four images in article order.
+          const seen = new Set<string>();
+          const signal = AbortSignal.timeout(30_000);
+          images: for (const article of result.articles) {
+            for (const url of article.imageUrls) {
+              if (signal.aborted || seen.size >= 4) break images;
+              if (!url || seen.has(url)) continue;
+              seen.add(url);
+              const sequence = seen.size + 1;
+              try {
+                await sendRssImage(bot, event.group_id, {url, trustedOrigin: article.trustedOrigin}, signal,
+                  {msg_id: event.message_id, msg_seq: sequence});
+              } catch (error) {
+                logStage('qq_news_image_failed', started, {topic, msg_seq: sequence, qq_code: replyErrorCode(error)});
+              }
+            }
+          }
+        } else {
+          await reply(result.kind === 'empty' ? '该主题近 7 天暂无已采集的新闻。'
+            : '暂时无法读取本地 RSS 记录，请稍后再试。', 1);
+        }
         logStage('qq_news_replied', started, {source: 'rss', topic, result: result.kind});
       } catch (error) {
         logStage('qq_news_reply_failed', started, {qq_code: replyErrorCode(error)});

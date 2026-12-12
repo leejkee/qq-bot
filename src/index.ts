@@ -15,8 +15,9 @@ function load() {
   }
 }
 const config = load();
+const complete = createCompletion(config.llm);
 const conversation = createGroupConversation(
-  createCompletion(config.llm), formatSystemPrompt(config.llm.systemPrompt, config.replyFormat), config.window
+  complete, formatSystemPrompt(config.llm.systemPrompt, config.replyFormat), config.window
 );
 const bot = createGroupBot({...config, consoleProbe, imageInput: config.llm.imageInput}, conversation);
 try {
@@ -26,7 +27,7 @@ try {
   bot.self_id = self.id;
   bot.selfName = typeof self.username === 'string' ? self.username.trim().slice(0, 64) || undefined : undefined;
   await bot.receiver.start(bot.sessionManager);
-  const stopRss = startRssPolling(config.rssSources, config.dataDir, createQqRssSender(bot));
+  const stopRss = startRssPolling(config.rssSources, config.dataDir, createQqRssSender(bot), complete);
   const shutdown = async () => {
     try {
       const rssStopped = stopRss();

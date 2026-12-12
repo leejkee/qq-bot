@@ -30,6 +30,12 @@ const publicRequests = new Agent({connect: {
 
 const redirects = new Set([301, 302, 303, 307, 308]);
 
+export class RssHttpError extends Error {
+  constructor(readonly status: number) {
+    super('rss_http_error');
+  }
+}
+
 export async function downloadResource(
   location: string, maxBytes: number, signal: AbortSignal, trustedFeedOrigin?: string
 ) {
@@ -56,6 +62,7 @@ export async function downloadResource(
     }
     if (!response.ok || !response.body || Number(response.headers.get('content-length')) > maxBytes) {
       await response.body?.cancel();
+      if (!response.ok) throw new RssHttpError(response.status);
       throw new Error('invalid_response');
     }
     const reader = response.body.getReader();

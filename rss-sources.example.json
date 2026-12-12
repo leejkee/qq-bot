@@ -2,6 +2,7 @@
   "topics": [
     {
       "id": "steam",
+      "llmSummary": false,
       "name": "Steam 国区折扣",
       "sources": [
         {
@@ -14,28 +15,8 @@
       ]
     },
     {
-      "id": "jandan",
-      "name": "煎蛋无聊图",
-      "query": {
-        "template": "{index}. {title}\n{link}"
-      },
-      "push": {
-        "template": "{title}\n来源：{source}\n{link}",
-        "images": "all",
-        "maxImages": 3
-      },
-      "sources": [
-        {
-          "id": "jandan-top",
-          "name": "煎蛋无聊图热榜",
-          "url": "https://rsshub.app/jandan/top",
-          "targetGroups": [],
-          "type": "feed"
-        }
-      ]
-    },
-    {
       "id": "ai",
+      "llmSummary": true,
       "name": "AI 资讯",
       "sources": [
         {
@@ -70,6 +51,7 @@
     },
     {
       "id": "engineering",
+      "llmSummary": true,
       "name": "工程技术",
       "sources": [
         {
@@ -90,6 +72,7 @@
     },
     {
       "id": "science",
+      "llmSummary": true,
       "name": "科学资讯",
       "sources": [
         {
@@ -117,6 +100,7 @@
     },
     {
       "id": "medicine",
+      "llmSummary": true,
       "name": "医学健康",
       "sources": [
         {

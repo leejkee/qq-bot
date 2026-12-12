@@ -6,13 +6,15 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {readConfig, readStartupConfig} from '../src/config.ts';
+import {createCompletion} from '../src/llm.ts';
 import {createGroupBot} from '../src/groups.ts';
 import {createQqRssSender} from '../src/qq-rss-push.ts';
 import {readRssSources} from '../src/rss/config.ts';
 import {downloadResource} from '../src/rss/http.ts';
 import {readNews} from '../src/rss/news.ts';
 import {parseRss} from '../src/rss/parser.ts';
-import {runRssSource} from '../src/rss/service.ts';
+import {openRssStore} from '../src/rss/store.ts';
+import {runRssTopic} from '../src/rss/service.ts';
 
 const fixture = name => readFileSync(new URL(`fixtures/${name}`, import.meta.url), 'utf8');
 const rss = fixture('rss2.xml');
@@ -132,14 +134,14 @@ test('RSS preserves image URLs on disk and resumes each group after partial deli
     return {bytes: png, url};
   });
   const signal = new AbortController().signal;
-  const poll = () => runRssSource(source, dataDir, send, signal);
+  const poll = () => runRssTopic([source], dataDir, send, signal);
 
   await poll();
   assert.deepEqual(sent.map(body => body.msg_type), [0, 7]);
   assert.match(sent[0].content, /\[新闻\] News with media\nFirst line Second line\n来源：Example · Reporter/);
   assert.match(sent[0].content, /https:\/\/publisher\.example\/articles\/1/);
   assert.equal(sent[0].msg_id, undefined);
-  const state = JSON.parse(await readFile(join(dataDir, 'rss', 'source-test-news.json'), 'utf8'));
+  const state = await openRssStore(dataDir, [source]);
   assert.equal(state.records.length, 2);
   assert.equal(state.records[0].deliveries[0].nextPart, 2);
   assert.equal(state.records[0].item.imageUrls.length, 8);
@@ -209,14 +211,16 @@ test('explicit startup configuration controls topics, templates and delivered im
   const [source] = start().rssSources;
   const sent = [];
   const signal = new AbortController().signal;
-  await runRssSource(source, dir, async (_group, message) => sent.push(message), signal);
+  await runRssTopic([source], dir, async (_group, message) => sent.push(message), signal);
   assert.deepEqual(sent.map(m => m.type), ['text','image']);
   assert.equal(sent[0].text, 'First line Second line\n来源：趣闻集');
-  const statePath = join(dir, 'rss', 'source-jokes.json');
+  const statePath = join(dir, 'rss', 'topic-humor.json');
   const state = JSON.parse(await readFile(statePath, 'utf8'));
   assert.equal(state.records[0].item.imageUrls.length, 8);
   const reply = await readNews('humor', [source], dir);
-  assert.equal(reply.message, '今日趣闻 · 最近 7 天\n\n1 / News with media\nhttps://publisher.example/articles/1');
+  assert.deepEqual(reply.articles[0].imageUrls, state.records[0].item.imageUrls);
+  assert.equal(reply.heading, '今日趣闻 · 最近 7 天');
+  assert.equal(reply.articles[0].text, '1 / News with media\nhttps://publisher.example/articles/1');
 
   delete topic.push.images;
   await save();
@@ -232,4 +236,76 @@ test('explicit startup configuration controls topics, templates and delivered im
   await writeFile(path, '{"topics":[]}');
   assert.deepEqual(start().rssSources, []);
   assert.equal(errors.length, 2);
+});
+
+test('RSS batches Chinese titles per topic, keeps metadata and retries missing titles only', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'qq-rss-summary-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const sources = readRssSources(new URL('../rss-sources.example.json', import.meta.url));
+  for (const source of sources) assert.equal(source.llmSummary, source.category !== 'steam');
+  const hits = [];
+  const origin = await listen(t, (req, res) => {
+    hits.push(req.url);
+    const name = req.url.slice(1);
+    res.end('<rss version="2.0"><channel><title>Fixture</title><item><title>News ' + name +
+      '</title><link>https://example.org/' + name + '</link><description><![CDATA[body hidden<img src="/photo.png">]]></description></item></channel></rss>');
+  });
+  const group = sources.filter(s => s.category === 'ai').slice(0,2).map((s,i) =>
+    ({...s, url: origin+'/'+i, trustedOrigin:origin}));
+  const requests = [];
+  const complete = createCompletion({model:'deepseek-flash', key:'fixture', webSearch:true,
+    url:'https://api.deepseek.com/chat/completions', timeoutMs:5000}, async (_, options) => {
+    requests.push(JSON.parse(options.body));
+    const content = [
+      'invalid JSON',
+      JSON.stringify({titles:[{id:1, title:'第二条新闻', link:'bad', imageUrls:[]}, {id:0,title:'invalid'}]}),
+      JSON.stringify({titles:[{id:0, title:'第一条新闻'}]})
+    ][requests.length-1];
+    return Response.json({choices:[{message:{content}}]});
+  });
+  const poll = () => runRssTopic(group, dir, async () => {}, new AbortController().signal, complete);
+  await poll();
+  const original = (await openRssStore(dir,group)).records.map(r => r.item);
+  assert.equal(original.length, 2);
+  assert.equal(original[0].zhTitle, undefined);
+  await poll();
+  await poll();
+  await poll();
+  assert.equal(requests.length,3);
+  assert.deepEqual(requests.map(r => JSON.parse(r.messages[1].content).length), [2,2,1]);
+  assert.ok(requests.every(r => !r.tools));
+  assert.doesNotMatch(JSON.stringify(requests), /example\.org|photo\.png|body hidden/);
+  const saved = (await openRssStore(dir,group)).records;
+  assert.deepEqual(saved.map(r => r.item), original.map((item,i) => ({...item,zhTitle:['第一条新闻','第二条新闻'][i]})));
+  assert.ok((await readNews('ai',group,dir)).articles.every(a => a.text.includes('条新闻')));
+  const off = group.map(s => ({...s,llmSummary:false}));
+  assert.ok((await readNews('ai',off,dir)).articles.every(a => a.text.includes('News ')));
+  await runRssTopic(off, join(dir,'disabled'), async () => {}, new AbortController().signal, complete);
+  assert.equal(requests.length,3);
+  assert.ok(hits.every(hit => ['/0','/1'].includes(hit)));
+});
+
+test('RSS logs HTTP 403 and recovers on the next successful fetch', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'qq-blocked-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const logs = [];
+  t.mock.method(console, 'info', line => logs.push(JSON.parse(line)));
+  const source = readRssSources(new URL('../rss-sources.example.json', import.meta.url)).find(s => s.category === 'ai');
+  const path = '/feed';
+  let blocked = true;
+  const origin = await listen(t, (req, res) => {
+    if (req.url !== path) return res.writeHead(404).end();
+    if (blocked) return res.writeHead(403).end('restricted');
+    res.end('<rss version="2.0"><channel><title>测试订阅</title><item><title>图片</title>' +
+      '<link>https://news.example/t/123</link><description><![CDATA[<img src="https://img.example/photo.jpg">]]></description></item></channel></rss>');
+  });
+  const group = [{...source, url:origin+path, trustedOrigin:origin}];
+  const poll = () => runRssTopic(group,dir,async () => {},new AbortController().signal);
+  await poll();
+  assert.ok(logs.some(l => l.stage === 'rss_collect_failed' && l.http_status === 403));
+  blocked = false;
+  await poll();
+  const reply = await readNews('ai', group, dir);
+  assert.equal(reply.kind, 'ok');
+  assert.deepEqual(reply.articles[0].imageUrls, ['https://img.example/photo.jpg']);
 });

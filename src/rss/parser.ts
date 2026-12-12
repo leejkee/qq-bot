@@ -17,6 +17,7 @@ export type RssItem = {
   key: string;
   guid?: string;
   title: string;
+  zhTitle?: string;
   text: string;
   html: string;
   summaryHtml?: string;

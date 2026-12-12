@@ -1,3 +1,4 @@
+import type {RssSource} from './config.js';
 import type {RssItem} from './parser.js';
 
 export const defaultQueryTemplate = '{index}. [{source}] {title}\n{link}';
@@ -16,12 +17,12 @@ export function readTemplate(input: unknown, kind: 'query' | 'push', location: s
   return template;
 }
 
-export function renderRssText(template: string, item: RssItem, source: string, index?: number) {
+export function renderRssText(template: string, item: RssItem, source: RssSource, index?: number) {
   const clean = (s: string | undefined, limit: number) =>
     Array.from((s ?? '').replace(/[<>]/g, '').replace(/\s+/g, ' ').trim()).slice(0, limit).join('');
   const values: Record<string, string> = {
-    title: clean(item.title || item.text || source, 150), summary: clean(item.text, 350),
-    source: clean(source, 100), author: clean(item.author, 75), publishedAt: item.publishedAt ?? '',
+    title: clean((source.llmSummary && item.zhTitle) || item.title || item.text || source.name, 150), summary: clean(item.text, 350),
+    source: clean(source.name, 100), author: clean(item.author, 75), publishedAt: item.publishedAt ?? '',
     link: item.link ?? '', index: String(index ?? '')
   };
   const lines = template.split(/\r?\n/).flatMap(line => {

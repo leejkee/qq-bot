@@ -1,9 +1,10 @@
+import {summarizeNews, type RssCompletion} from './summary.js';
 import {parseSteamSpecials} from './steam.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {RssSource} from './config.js';
-import {downloadResource} from './http.js';
+import {downloadResource, RssHttpError} from './http.js';
 import {parseRss, type RssItem} from './parser.js';
-import {addRssItems, openRssStore, type RssRecord} from './store.js';
+import {openRssStore, type RssRecord} from './store.js';
 import {renderRssText} from './template.js';
 
 export type RssMessage = {type: 'text'; text: string} | {type: 'image'; url: string; trustedOrigin?: string};
@@ -18,7 +19,7 @@ function cleanText(text: string) {
 }
 
 function messageText(source: RssSource, item: RssItem) {
-  if (source.pushTemplate) return renderRssText(source.pushTemplate, item, source.name);
+  if (source.pushTemplate) return renderRssText(source.pushTemplate, item, source);
   return [
     `[${cleanText(source.category)}] ${cleanText(item.title || source.name).slice(0, 150)}`,
     cleanText(item.text).slice(0, 350),
@@ -79,35 +80,74 @@ async function publish(
   }
 }
 
-export async function runRssSource(source: RssSource, dataDir: string, send: RssSender, signal: AbortSignal) {
-  const store = await openRssStore(dataDir, source.id);
-  let items: RssItem[] | undefined;
-  try {
-    items = await collect(source, signal);
-  } catch (error) {
-    if (signal.aborted) return;
-    log('rss_collect_failed', source, {reason: error instanceof Error && error.message === 'invalid_feed'
-      ? 'invalid_feed' : 'fetch_failed'});
+export async function runRssTopic(group: RssSource[], dataDir: string, send: RssSender, signal: AbortSignal, complete?: RssCompletion) {
+  const sources = group.filter(s => s.enabled);
+  const store = await openRssStore(dataDir, group);
+  const collectedAt = new Date().toISOString();
+  const results = await Promise.allSettled(sources.map(source => collect(source, signal)));
+  if (signal.aborted) return;
+  const previous = new Set(store.records);
+  for (const [index, result] of results.entries()) {
+    const source = sources[index];
+    if (result.status === 'rejected') {
+      const error = result.reason;
+      log('rss_collect_failed', source, error instanceof RssHttpError
+        ? {reason: 'http_error', http_status: error.status}
+        : {reason: error?.message === 'invalid_feed' ? 'invalid_feed' : 'fetch_failed'});
+      continue;
+    }
+    store.collect(source, result.value, collectedAt);
   }
-  if (items) {
-    const added = addRssItems(store.records, items, source);
-    if (added) await store.save();
-    log('rss_collected', source, {received: items.length, added});
+  if (complete && sources[0]?.llmSummary) {
+    const active = new Set(sources.map(source => source.id));
+    const pending = store.records.filter(r => active.has(r.sourceId) &&
+      (!r.item.expiresAt || Date.parse(r.item.expiresAt) > Date.now()));
+    const topic = sources[0].category;
+    try {
+      const stats = await summarizeNews(pending, complete, signal);
+      if (stats) log(stats.updated ? 'rss_summarized' : 'rss_summary_failed', sources[0], {topic, ...stats});
+    } catch {
+      if (!signal.aborted) log('rss_summary_failed', sources[0], {topic});
+    }
   }
-  await publish(source, store.records, store.save, send, signal);
+  await store.save();
+  if (signal.aborted) return;
+  // Serialize delivery checkpoints for all sources sharing this topic file.
+  for (const [index, source] of sources.entries()) {
+    const records = store.records.filter(r => r.sourceId === source.id);
+    const result = results[index];
+    if (result.status === 'fulfilled') {
+      log('rss_collected', source, {received: result.value.length, added: records.filter(r => !previous.has(r)).length});
+    }
+    await publish(source, records, store.save, send, signal);
+  }
 }
 
-export function startRssPolling(sources: RssSource[], dataDir: string, send: RssSender) {
+// Beijing time is UTC+8. Recalculate from wall time after each run to avoid drift.
+function untilNextRssRun() {
+  const hour = 3_600_000;
+  const halfDay = 12 * hour;
+  return halfDay - (Date.now() + 8 * hour) % halfDay;
+}
+
+export function startRssPolling(sources: RssSource[], dataDir: string, send: RssSender, complete: RssCompletion) {
   const controller = new AbortController();
   const {signal} = controller;
-  const jobs = sources.filter(source => source.enabled).map(async source => {
+  const topics = new Map<string, RssSource[]>();
+  for (const source of sources) {
+    const topic = source.category.toLowerCase();
+    if (!topics.has(topic)) topics.set(topic, []);
+    topics.get(topic)!.push(source);
+  }
+  const jobs = [...topics.values()].filter(group => group.some(s => s.enabled)).map(async group => {
     while (!signal.aborted) {
+      await delay(untilNextRssRun(), undefined, {signal, ref: false}).catch(() => {});
+      if (signal.aborted) return;
       try {
-        await runRssSource(source, dataDir, send, signal);
+        await runRssTopic(group, dataDir, send, signal, complete);
       } catch {
-        if (!signal.aborted) log('rss_poll_failed', source);
+        if (!signal.aborted) log('rss_poll_failed', group[0], {topic: group[0].category});
       }
-      await delay(source.pollMinutes * 60_000, undefined, {signal, ref: false}).catch(() => {});
     }
   });
   return async () => {

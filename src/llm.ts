@@ -15,12 +15,13 @@ function containsWebLink(text: string) {
 export function createCompletion(config: ModelConfig, request = fetch) {
   const endpoint = URL.parse(config.url);
   const supportsReadUrl = config.model === 'deepseek-flash' && endpoint !== null && isDeepSeekChatEndpoint(endpoint);
-  return async (messages: readonly ChatMessage[], currentQuestion?: string): Promise<string> => {
+  return async (messages: readonly ChatMessage[], currentQuestion?: string,
+    control?: {signal?: AbortSignal; tools?: boolean}): Promise<string> => {
     const last = messages.at(-1);
     const imageInput = last?.role === 'user' && typeof last.content !== 'string';
-    const webSearch = config.webSearch && !imageInput;
+    const webSearch = control?.tools !== false && config.webSearch && !imageInput;
     const text = last?.role === 'user' && typeof last.content === 'string' ? last.content : '';
-    const readUrl = supportsReadUrl && !imageInput && containsWebLink(currentQuestion ?? text);
+    const readUrl = control?.tools !== false && supportsReadUrl && !imageInput && containsWebLink(currentQuestion ?? text);
     const tools = [];
     if (webSearch) tools.push({type: 'deepseek_web_search'});
     if (readUrl) tools.push({type: 'deepseek_read_url'});
@@ -28,8 +29,9 @@ export function createCompletion(config: ModelConfig, request = fetch) {
     const options = imageInput ? {response_format: {type: 'json_object'}, thinking: {type: 'disabled'}} : tools.length ? {
       tools, thinking: {type: readUrl ? 'disabled' : 'enabled'}
     } : {};
+    const timeout = AbortSignal.timeout(config.timeoutMs);
     const response = await request(config.url, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(config.timeoutMs),
+      method: 'POST', redirect: 'error', signal: control?.signal ? AbortSignal.any([control.signal, timeout]) : timeout,
       headers: {authorization: 'Bearer ' + config.key, 'content-type': 'application/json'},
       body: JSON.stringify({model: config.model, stream: false, messages, ...options})
     });
