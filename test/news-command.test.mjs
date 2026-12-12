@@ -38,8 +38,8 @@ test('/news reads only recent items in the selected topic across sources', async
   const {bot, post, sent, asked} = await openBot(t, config);
   await post('ai', '<@!self> /news AI', 'GROUP_AT_MESSAGE_CREATE');
   await Promise.all(bot.pendingReplies);
-  const reply = sent[0][1].content;
-  assert.match(reply, /^AI 资讯 · 最近 7 天/);
+  const reply = sent[0][1].markdown.content;
+  assert.match(reply, /^## AI 资讯 · 最近 7 天/);
   assert.match(reply, /OpenAI1/);
   assert.match(reply, /Google DeepMind1/);
   assert.equal(reply.match(/https:\/\/news.example\/shared/g)?.length, 1);
@@ -201,17 +201,16 @@ test('legacy sources merge into a bounded topic file without resetting pending i
   assert.equal(state.records.at(-1).deliveries[0].nextPart, 2);
 });
 
-test('/news fetches images only on demand and keeps the text reply when an image fails', async t => {
+test('/news keeps each lead image below its article in a single reply without fetching images', async t => {
   const config = await isolatedConfig(t);
   const requests = [];
-  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWnUAAAAASUVORK5CYII=';
   const server = createServer((req, res) => {
     requests.push(req.url);
-    if (req.url === '/feed') {
-      const html = ['bad','a','a','b','c','d'].map(name => '<img src="/'+name+'.png">').join('');
-      res.end('<rss version="2.0"><channel><title>Images</title><item><title>Photo</title>' +
-        '<description><![CDATA[' + html + ']]></description></item></channel></rss>');
-    } else res.end(req.url === '/bad.png' ? 'invalid' : Buffer.from(png, 'base64'));
+    const items = ['Alpha','Beta'].map(name =>
+      '<item><title>'+name+'</title><link>https://example.org/'+name+'</link><description><![CDATA[' +
+      '<img src="/internal"><img src="https://cdn.example/'+name+'.png"><img src="https://cdn.example/extra.png">' +
+      ']]></description></item>');
+    res.end('<rss version="2.0"><channel><title>Images</title>'+items.join('')+'</channel></rss>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
@@ -219,21 +218,25 @@ test('/news fetches images only on demand and keeps the text reply when an image
   const source = {...config.rssSources.find(s => s.category === 'ai'), url:origin+'/feed',
     trustedOrigin:origin, imageLimit:0};
   config.rssSources = [source];
-  const {bot, post, sent, logs} = await openBot(t, config);
+  const {bot, post, sent} = await openBot(t, config);
   await runRssTopic([source], config.dataDir, async () => assert.fail('unexpected push'), new AbortController().signal);
-  assert.deepEqual(requests, ['/feed']);
   const path = join(config.dataDir,'rss','topic-ai.json');
   const before = await readFile(path, 'utf8');
   await post('photos', '/news ai');
   await Promise.all(bot.pendingReplies);
-  assert.deepEqual(requests, ['/feed','/bad.png','/a.png','/b.png','/c.png']);
-  assert.match(sent[0][1].content, /Photo/);
-  const messages = sent.filter(([path]) => path.endsWith('/messages')).map(([,body]) => body);
-  assert.deepEqual(messages.map(m => [m.msg_type,m.msg_id,m.msg_seq]),
-    [[0,'photos',1],[7,'photos',3],[7,'photos',4],[7,'photos',5]]);
-  assert.equal(sent[1][1].file_data, png);
-  assert.equal(messages[1].media.file_info, 'upload');
-  assert.equal(logs.filter(l => l.stage === 'qq_news_image_failed').length, 1);
+  assert.deepEqual(requests, ['/feed']);
+  assert.equal(sent.length, 1);
+  const [endpoint,body] = sent[0];
+  assert.equal(endpoint,'/v2/groups/group/messages');
+  assert.deepEqual([body.msg_type,body.msg_id,body.msg_seq],[2,'photos',1]);
+  assert.equal(body.content,undefined);
+  assert.equal(body.markdown.force_verify_image_resource,true);
+  const blocks = body.markdown.content.split('\n\n***\n\n');
+  assert.equal(blocks.length,2);
+  for (const name of ['Alpha','Beta']) {
+    const block = blocks.find(b => b.includes('https://example.org/'+name));
+    assert.ok(block.endsWith('![配图](https://cdn.example/'+name+'.png)'));
+    assert.doesNotMatch(block,/internal|extra.png/);
+  }
   assert.equal(await readFile(path,'utf8'), before);
-  assert.ok(!before.includes(png));
 });

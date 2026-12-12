@@ -7,7 +7,6 @@ import type {RssItem} from './parser.js';
 export type RssDelivery = {
   groupId: string;
   nextPart: number;
-  imageAttempts: number;
   lastAttempt?: number;
 };
 
@@ -103,7 +102,7 @@ export function addRssItems(records: RssRecord[], items: RssItem[], source: RssS
     if (item.link) links.add(item.link);
     fresh.push({
       sourceId: source.id, item, collectedAt, imageCount: Math.min(item.imageUrls.length, source.imageLimit),
-      deliveries: source.targetGroups.map(groupId => ({groupId, nextPart: 0, imageAttempts: 0}))
+      deliveries: source.targetGroups.map(groupId => ({groupId, nextPart: 0}))
     });
   }
   // Feeds usually list newest first. Stable sorting preserves that preference for tied dates.

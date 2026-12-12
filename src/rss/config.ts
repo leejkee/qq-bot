@@ -88,7 +88,7 @@ export function readRssSources(path: string | URL): RssSource[] {
     const at = where + '(' + category + ')';
     const query = object(topic.query === undefined ? {} : topic.query, at + '.query');
     const push = object(topic.push === undefined ? {} : topic.push, at + '.push');
-    const images = push.images === undefined ? 'none' : push.images;
+    const images = push.images === undefined ? 'first' : push.images;
     if (images !== 'none' && images !== 'first' && images !== 'all') throw new Error(at + '.push.images 无效');
     const maxImages = integer(push.maxImages, 3, 0, 10, at + '.push.maxImages');
     const llmSummary = topic.llmSummary === undefined ? false : topic.llmSummary;

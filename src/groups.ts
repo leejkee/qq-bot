@@ -3,7 +3,7 @@ import type { Config } from './config.js';
 import type { GroupConversation } from './conversation.js';
 import { GroupMessageStore, type GroupSnapshot } from './group-messages.js';
 import { GroupReplyQueue } from './group-reply-queue.js';
-import {sendRssImage} from './qq-rss-push.js';
+import {sendRssNews} from './qq-rss-push.js';
 import {readNews} from './rss/news.js';
 import { readQuestionImageUrls } from './qq-images.js';
 import { groupReplyBody, isMarkdownRejection, MarkdownRejected, markdownToText, type ReplyFormat } from './qq-reply-format.js';
@@ -172,6 +172,7 @@ export function createGroupBot(
       request.data.msg_type = 0;
     }
     const msgType = request.data?.msg_type;
+    const verifyImages = request.data?.markdown?.force_verify_image_resource;
     const transforms = [request.transformResponse ?? []].flat();
     request.transformResponse = [...transforms, (data, headers, status) => {
       // The SDK response interceptor drops HTTP status and headers when throwing.
@@ -193,6 +194,10 @@ export function createGroupBot(
           hint: hints.find(([pattern]) => pattern.test(message))?.[1],
           sandbox: config.sandbox
         }));
+      }
+      if (msgType === 2 && verifyImages &&
+          (status === 400 || status === 422) && (data?.code === 304010 || data?.code === 503018)) {
+        throw new MarkdownRejected(data.code);
       }
       if (isMarkdownRejection(msgType, status, data?.code)) throw new MarkdownRejected(data.code);
       return data;
@@ -248,24 +253,8 @@ export function createGroupBot(
         logStage('qq_news_requested', started, {topic});
         const result = await readNews(topic, config.rssSources ?? [], config.dataDir ?? './data');
         if (result.kind === 'ok') {
-          await reply([result.heading, ...result.articles.map(article => article.text)].join('\n\n'), 1);
-          // Reserve the first reply for text, then send at most four images in article order.
-          const seen = new Set<string>();
-          const signal = AbortSignal.timeout(30_000);
-          images: for (const article of result.articles) {
-            for (const url of article.imageUrls) {
-              if (signal.aborted || seen.size >= 4) break images;
-              if (!url || seen.has(url)) continue;
-              seen.add(url);
-              const sequence = seen.size + 1;
-              try {
-                await sendRssImage(bot, event.group_id, {url, trustedOrigin: article.trustedOrigin}, signal,
-                  {msg_id: event.message_id, msg_seq: sequence});
-              } catch (error) {
-                logStage('qq_news_image_failed', started, {topic, msg_seq: sequence, qq_code: replyErrorCode(error)});
-              }
-            }
-          }
+          await sendRssNews(bot, event.group_id, result.articles, undefined,
+            {heading: result.heading, messageId: event.message_id});
         } else {
           await reply(result.kind === 'empty' ? '该主题近 7 天暂无已采集的新闻。'
             : '暂时无法读取本地 RSS 记录，请稍后再试。', 1);

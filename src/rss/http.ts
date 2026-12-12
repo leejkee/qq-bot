@@ -14,6 +14,15 @@ function isPublic(address: string) {
   return ip.range() === 'unicast';
 }
 
+// Only embed public-facing URLs. QQ fetches the resource, not this process.
+export function publicRssUrl(value: string, trustedOrigin?: string) {
+  const url = httpUrl(value);
+  if (!url || url.origin === trustedOrigin) return;
+  const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (isIP(host) ? !isPublic(host) : !host.includes('.') || /\.(localhost|local|internal)$/.test(host)) return;
+  return url.href;
+}
+
 const publicRequests = new Agent({connect: {
   lookup(hostname, options, done) {
     lookup(hostname, {...options, all: true}, (error, addresses) => {

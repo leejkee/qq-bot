@@ -60,7 +60,7 @@ flowchart TD
     rss -->|记录条目和投递进度| rssState
     rss -->|待发文字和图片| rssSender
     groups -->|新闻查询附图| rssSender
-    rssSender -->|上传图片并发送| qq
+    rssSender -->|发送 Markdown 图文| qq
     reply -->|前台调试命中探针| probe
     reply -->|组装请求体，按需降级为纯文本| format
     reply -->|发送关联原消息的回复| qq
@@ -130,7 +130,7 @@ bash deploy/start.sh collect steam
 
 命令复用运行中的配置和模型，返回各主题来源成功数、新增数及缓存数。手动采集不立即推送，正常投递留给定时任务。群内 `/news` 仍然只查缓存。
 
-下面的清单以 OpenAI 为例。手动查询先列标题和链接，有图时再发送图片。填入实际群 OpenID 后，每轮向该群最多推送一条，每条先发文字，再发最多三张图片。
+下面的清单以 OpenAI 为例。手动查询把配图放在对应标题和链接下方。填入实际群 OpenID 后，每轮向该群最多推送一条新闻，示例允许在同一条消息内显示最多三张图片。
 
 ```json
 {
@@ -162,7 +162,7 @@ bash deploy/start.sh collect steam
 | 主题 `llmSummary` | 设为 `true` 时在定时采集后批量生成中文标题，省略或设为 `false` 时使用原始标题 |
 | 主题 `query.template` | 每条查询结果的纯文本格式。默认显示序号、来源、标题和原文链接 |
 | 主题 `push.template` | 每条主动推送的纯文本格式。默认显示标题、摘要、来源和原文链接 |
-| 主题 `push.images`、`push.maxImages` | `none` 仅发文字（默认），`first` 发首图，`all` 按提取顺序发图。图片上限默认 3，范围 0 至 10。无图时只发文字，原始图片 URL 始终保留 |
+| 主题 `push.images`、`push.maxImages` | `none` 仅发文字，`first` 发首图（默认），`all` 按提取顺序发图。图片上限默认 3，范围 0 至 10。无图时只发文字，原始图片 URL 始终保留 |
 | 来源 `id`、`name`、`url`、`type` | 记录标识、显示名称、HTTP(S) 订阅地址、解析方式。`type` 默认 `feed`，自动识别 RSS 和 Atom。Steam 商店特惠 JSON 使用 `steam-specials` |
 | 来源 `enabled` | 默认启用。设为 `false` 后停止采集、查询和推送该来源 |
 | 来源 `targetGroups`、`pushLimit` | 目标群 OpenID 数组，省略或填 `[]` 表示仅采集。每轮每群最多尝试投递的条目数为 1 至 20，默认 3 |
@@ -184,11 +184,11 @@ bash deploy/start.sh collect steam
 
 首次采集也会投递已有条目，每轮按上限发送。新增目标群从后续采集到的新条目开始接收。定时推送和群内查询共享这些采集记录。
 
-采集阶段只解析图片 URL，不预下载图片。群内 `/news <主题>` 先回复文字，再按文章顺序逐张下载并回复最多 4 张不同的图片，无图时只发文字。每张上限 3 MiB，整轮图片处理限时 30 秒。图片字节和上传用的 Base64 仅在内存中处理，不写入缓存。失败时记录 `qq_news_image_failed`，跳过该图。查询附图独立于主动推送的 `push.images` 设置。
+新闻查询和主动推送使用 [QQ 原生 Markdown](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html)。每次查询将最多 5 篇新闻合并成一条消息，每篇选取一张未重复的配图，放在对应文字和原文链接下方。主动推送每篇一条消息，按 `push.images` 和 `push.maxImages` 嵌入图片。无图也使用 Markdown。新闻格式独立于聊天问答的 `QQBOT_REPLY_FORMAT`。
 
-主动推送时先发送模板生成的文字，再按策略发送图片。图片按需从源读取并通过 QQ 富媒体接口上传，图片字节在内存中使用。失败后下一轮继续，已确认成功的文字和图片会跳过。单张图片连续失败 3 次后跳过该图并记录日志。若 QQ 已接受请求但本地还没来得及保存回执就中断，恢复时可能重复发送该部分。
+QQ 平台直接转存图片，机器人不下载或上传新闻图片。会跳过已知内网地址和配置为可信的私有源同源图片。含图时开启 `force_verify_image_resource`。明确返回转存失败或图片超限时，去掉图片重发 Markdown。明确拒绝 Markdown 格式或权限时，用原始文字和链接降级。限流、审核、超时等情况不立即换格式重发。未确认成功的主动推送仍按下轮任务重试，升级前已发过正文的记录不会重复发送正文或补发旧图片。
 
-日志事件包括 `rss_collected`、`rss_collect_failed`、`rss_pushed`、`rss_push_failed` 和 `rss_image_skipped`。启用定时推送前，请先用测试群确认主动发言和图片上传可用。
+日志事件包括 `rss_collected`、`rss_collect_failed`、`rss_pushed`、`rss_push_failed` 和 `rss_markdown_fallback`。启用定时推送前，请先用测试群确认主动发言和图片上传可用。
 
 ## 部署到 Debian VPS
 
