@@ -11,6 +11,7 @@ export type RssMessage = {
   text: string;
   link?: string;
   imageUrls: string[];
+  media?: RssItem['media'];
   imageLimit: number;
   trustedOrigin?: string;
 };
@@ -65,7 +66,8 @@ async function publish(
       try {
         await send(groupId, {
           text: messageText(source, record.item), link: record.item.link,
-          imageUrls: record.item.imageUrls, imageLimit: record.imageCount, trustedOrigin: source.trustedOrigin
+          imageUrls: record.item.imageUrls, media: record.item.media,
+          imageLimit: record.imageCount, trustedOrigin: source.trustedOrigin
         }, signal);
         // Older versions stored the next image index after sending the body.
         // A combined message completes all parts in one acknowledgement.

@@ -29,7 +29,7 @@ export async function readNews(topic: string, sources: RssSource[], dataDir: str
     seen.add(key);
     articles.push({
       text: renderRssText(source.queryTemplate, item, source, articles.length + 1),
-      link: item.link, imageUrls: item.imageUrls ?? [], imageLimit: 1,
+      link: item.link, media: item.media, imageUrls: item.imageUrls ?? [], imageLimit: 1,
       trustedOrigin: source.trustedOrigin
     });
     if (articles.length === 5) break;
